@@ -11,7 +11,10 @@ impl Cube {
         let faces: Vec<_> = faces
             .into_iter()
             .map(Into::into)
-            .map(|face: String| face.trim().to_string())
+            .map(|face: String| match face.trim() {
+                "Q" | "q" => "Qu".to_owned(),
+                label => label.to_owned(),
+            })
             .collect();
         if faces.is_empty() {
             return Err(CubeSetError::CubeHasNoFaces);
@@ -145,7 +148,7 @@ const BIG_FACES: [[&str; 6]; 25] = [
     ["A", "E", "E", "G", "M", "U"],
     ["A", "E", "G", "M", "N", "N"],
     ["A", "F", "I", "R", "S", "Y"],
-    ["B", "J", "K", "Q", "X", "Z"],
+    ["B", "J", "K", "Qu", "X", "Z"],
     ["C", "C", "E", "N", "S", "T"],
     ["C", "E", "I", "I", "L", "T"],
     ["C", "E", "I", "L", "P", "T"],
@@ -189,12 +192,24 @@ mod tests {
         assert_eq!(CubeSet::standard_new().cubes().len(), 16);
         assert_eq!(CubeSet::standard_old().cubes().len(), 16);
         assert_eq!(CubeSet::big().cubes().len(), 25);
-        assert!(
-            CubeSet::standard_new()
-                .cubes()
-                .iter()
-                .flat_map(Cube::faces)
-                .any(|face| face == "Qu")
-        );
+    }
+
+    #[test]
+    fn all_builtin_sets_use_qu_instead_of_q() {
+        for set in [
+            CubeSet::standard_new(),
+            CubeSet::standard_old(),
+            CubeSet::big(),
+        ] {
+            let mut faces = set.cubes().iter().flat_map(Cube::faces);
+            assert!(faces.clone().any(|face| face == "Qu"));
+            assert!(!faces.any(|face| face.eq_ignore_ascii_case("q")));
+        }
+    }
+
+    #[test]
+    fn custom_dice_expand_only_standalone_q_faces() {
+        let cube = Cube::new(["Q", " q ", "Qu", "Th"]).unwrap();
+        assert_eq!(cube.faces(), ["Qu", "Qu", "Qu", "Th"]);
     }
 }

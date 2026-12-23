@@ -3,10 +3,7 @@
 
 use std::collections::HashSet;
 
-use bevy::input::{
-    keyboard::KeyboardInput,
-    mouse::{MouseScrollUnit, MouseWheel},
-};
+use bevy::input::keyboard::KeyboardInput;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use bevy::ui::InteractionDisabled;
@@ -16,7 +13,7 @@ use word_grid_solver::{FoundWord, GridSolver, WordGrid};
 use crate::content::{ContentCatalog, DictionaryAsset};
 use crate::flow::{MenuNavigationButton, Screen};
 use crate::match_plugin::GameSet;
-use crate::solutions::{SolutionWord, spawn_solution_words};
+use crate::solutions::{SolutionWord, spawn_solution_list};
 
 const GOLD: Color = Color::srgb(1.0, 0.86, 0.55);
 const BUTTON: Color = Color::srgb(0.28, 0.18, 0.11);
@@ -74,6 +71,15 @@ impl SolverBoard {
             .all(|cell| !cell.is_empty() && cell.chars().all(|letter| letter.is_ascii_alphabetic()))
     }
 
+    fn delete_last_letter(&mut self, index: usize) {
+        let cell = &mut self.cells[index];
+        if cell.ends_with("qu") {
+            cell.truncate(cell.len() - 2);
+        } else {
+            cell.pop();
+        }
+    }
+
     fn move_focus(&mut self, reverse: bool) {
         self.focus = match (self.focus, reverse) {
             (Some(0), true) | (None, true) => Some(self.cells.len() - 1),
@@ -103,8 +109,6 @@ struct GridContainer;
 struct ResultsContainer;
 #[derive(Component)]
 struct SolverStatus;
-#[derive(Component)]
-struct ResultsHeading;
 
 pub(crate) struct BoardSolverPlugin;
 
@@ -131,7 +135,7 @@ impl Plugin for BoardSolverPlugin {
             )
             .add_systems(
                 Update,
-                (render_grid, render_results, refresh_view, scroll_results)
+                (render_grid, render_results, refresh_view)
                     .chain()
                     .in_set(GameSet::Presentation)
                     .run_if(in_state(Screen::SolveBoard)),
@@ -210,7 +214,7 @@ fn setup_screen(mut commands: Commands) {
                                     .with_children(|button| { button.spawn(text(format!("{size} x {size}"), 22.0, Color::WHITE)); });
                             }
                         });
-                        left.spawn(text("Typing in an empty tile advances automatically. Hold Shift for multi-letter tiles.\nTab/Enter: next tile. Shift+Tab: previous. Click a tile to edit.", 16.0, Color::WHITE));
+                        left.spawn(text("Empty tiles advance automatically. Q enters Qu. Hold Shift for other multi-letter tiles.\nTab/Enter: next tile. Shift+Tab: previous. Click a tile to edit.", 16.0, Color::WHITE));
                         left.spawn(Node { width: Val::Percent(100.0), flex_grow: 1.0, flex_basis: Val::Px(0.0),
                             min_height: Val::Px(0.0), justify_content: JustifyContent::Center, ..default() }).with_children(|area| {
                                 area.spawn((Node { height: Val::Percent(100.0), max_width: Val::Percent(100.0),
@@ -224,13 +228,7 @@ fn setup_screen(mut commands: Commands) {
                                 .with_children(|button| { button.spawn(text("Solve another board", 22.0, Color::WHITE)); });
                         });
                     });
-                body.spawn((panel_node(), BackgroundColor(Color::srgba(0.08, 0.06, 0.04, 0.96))))
-                    .with_children(|right| {
-                        right.spawn((text("ALL SOLUTIONS", 28.0, GOLD), ResultsHeading));
-                        right.spawn((Node { width: Val::Percent(100.0), flex_grow: 1.0, min_height: Val::Px(0.0),
-                            flex_direction: FlexDirection::Column, row_gap: Val::Px(5.0), overflow: Overflow::scroll_y(), ..default() },
-                            ScrollPosition::default(), ResultsContainer));
-                    });
+                body.spawn((panel_node(), BackgroundColor(Color::srgba(0.08, 0.06, 0.04, 0.96)), ResultsContainer));
             });
     });
 }
@@ -345,9 +343,9 @@ fn keyboard_input(
                     board.cells[index].clear();
                 } else if board.cells[index].is_empty() && index > 0 {
                     board.focus = Some(index - 1);
-                    board.cells[index - 1].pop();
+                    board.delete_last_letter(index - 1);
                 } else {
-                    board.cells[index].pop();
+                    board.delete_last_letter(index);
                 }
                 board.select_all = false;
                 board.error.clear();
@@ -368,7 +366,13 @@ fn keyboard_input(
                             board.cells[index].clear();
                             board.select_all = false;
                         }
-                        board.cells[index].push(letter.to_ascii_lowercase());
+                        let cell = &mut board.cells[index];
+                        match letter.to_ascii_lowercase() {
+                            'q' => cell.push_str("qu"),
+                            // Explicit Shift+Q, U on the same tile already has its U.
+                            'u' if cell == "qu" => {}
+                            letter => cell.push(letter),
+                        }
                         board.error.clear();
                         if was_empty && !(shift[0] || shift[1]) {
                             board.move_focus(false);
@@ -455,41 +459,44 @@ fn render_grid(
 fn render_results(
     mut commands: Commands,
     board: Res<SolverBoard>,
-    mut lists: Query<(Entity, &mut ScrollPosition), With<ResultsContainer>>,
+    lists: Query<Entity, With<ResultsContainer>>,
     mut rendered: Local<Option<(Entity, Stage)>>,
 ) {
-    let Ok((list, mut scroll)) = lists.single_mut() else {
+    let Ok(list) = lists.single() else {
         return;
     };
     if *rendered == Some((list, board.stage)) {
         return;
     }
     *rendered = Some((list, board.stage));
-    scroll.0 = Vec2::ZERO;
     commands.entity(list).despawn_related::<Children>();
-    commands
-        .entity(list)
-        .with_children(|content| match board.stage {
-            Stage::Editing => {
-                content.spawn(text(
-                    "Complete the board, then choose Solve grid.",
-                    20.0,
-                    Color::WHITE,
-                ));
+    commands.entity(list).with_children(|content| {
+        let hint = match board.stage {
+            Stage::Editing => "Complete the board, then choose Solve grid.",
+            Stage::Solving => "Solving...",
+            Stage::Solved if board.words.is_empty() => "No words found for this board.",
+            Stage::Solved => {
+                spawn_solution_list(
+                    content,
+                    &board.words,
+                    board.rules.scoring(),
+                    &HashSet::new(),
+                    28.0,
+                );
+                return;
             }
-            Stage::Solving => {
-                content.spawn(text("Solving...", 20.0, GOLD));
-            }
-            Stage::Solved if board.words.is_empty() => {
-                content.spawn(text("No words found for this board.", 20.0, Color::WHITE));
-            }
-            Stage::Solved => spawn_solution_words(
-                content,
-                &board.words,
-                board.rules.scoring(),
-                &HashSet::new(),
-            ),
-        });
+        };
+        content.spawn(text("ALL SOLUTIONS", 28.0, GOLD));
+        content.spawn(text(
+            hint,
+            20.0,
+            if board.stage == Stage::Solving {
+                GOLD
+            } else {
+                Color::WHITE
+            },
+        ));
+    });
 }
 
 type SolverLabels<'w, 's> = Query<
@@ -500,7 +507,6 @@ type SolverLabels<'w, 's> = Query<
         Option<&'static TileLabel>,
         Option<&'static PathOrder>,
         Has<SolverStatus>,
-        Has<ResultsHeading>,
     ),
 >;
 type SolverButtons<'w, 's> = Query<
@@ -523,7 +529,7 @@ fn refresh_view(
     mut buttons: SolverButtons,
     mut words: Query<(&SolutionWord, &Interaction, &mut BackgroundColor), Without<SolverAction>>,
 ) {
-    for (mut label, cell, order, status, heading) in &mut labels {
+    for (mut label, cell, order, status) in &mut labels {
         if let Some(cell) = cell {
             label.0 = if board.cells[cell.0].is_empty() {
                 "_".into()
@@ -552,13 +558,6 @@ fn refresh_view(
                     Stage::Solving => "Solving...".into(),
                     Stage::Solved => "Click a word to highlight its numbered path.".into(),
                 }
-            };
-        }
-        if heading {
-            label.0 = if board.stage == Stage::Solved {
-                format!("ALL SOLUTIONS - {}", board.words.len())
-            } else {
-                "ALL SOLUTIONS".into()
             };
         }
     }
@@ -625,34 +624,12 @@ fn refresh_view(
     }
 }
 
-fn scroll_results(
-    mut wheel: MessageReader<MouseWheel>,
-    mut lists: Query<(&mut ScrollPosition, &ComputedNode), With<ResultsContainer>>,
-) {
-    let delta = wheel
-        .read()
-        .map(|event| {
-            -event.y
-                * if event.unit == MouseScrollUnit::Line {
-                    24.0
-                } else {
-                    1.0
-                }
-        })
-        .sum::<f32>();
-    for (mut scroll, computed) in &mut lists {
-        let max_offset = (computed.content_size().y - computed.size().y).max(0.0)
-            * computed.inverse_scale_factor();
-        scroll.y = (scroll.y + delta).clamp(0.0, max_offset);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::flow::FlowPlugin;
     use bevy::{
-        input::{ButtonState, keyboard::Key},
+        input::{ButtonState, keyboard::Key, mouse::MouseWheel},
         state::app::StatesPlugin,
     };
     use std::time::{Duration, Instant};
@@ -770,6 +747,23 @@ mod tests {
     }
 
     #[test]
+    fn q_enters_and_deletes_qu_as_one_tile() {
+        let mut app = solver_app();
+        key(&mut app, KeyCode::KeyQ, Some("q"));
+        let board = app.world().resource::<SolverBoard>();
+        assert_eq!(board.cells[0], "qu");
+        assert_eq!(board.focus, Some(1));
+        key(&mut app, KeyCode::KeyU, Some("u"));
+        assert_eq!(app.world().resource::<SolverBoard>().cells[1], "u");
+
+        click_label(&mut app, "QU");
+        key(&mut app, KeyCode::KeyQ, Some("Q"));
+        assert_eq!(app.world().resource::<SolverBoard>().cells[0], "qu");
+        key(&mut app, KeyCode::Backspace, None);
+        assert!(app.world().resource::<SolverBoard>().cells[0].is_empty());
+    }
+
+    #[test]
     fn auto_advance_respects_empty_tiles_and_shift_event_order() {
         let mut app = solver_app();
         key(&mut app, KeyCode::KeyA, Some("ab"));
@@ -839,7 +833,7 @@ mod tests {
         key(&mut app, KeyCode::KeyI, Some("i"));
         key(&mut app, KeyCode::ArrowLeft, None);
         key(&mut app, KeyCode::KeyQ, Some("q"));
-        assert_eq!(app.world().resource::<SolverBoard>().cells[1], "q");
+        assert_eq!(app.world().resource::<SolverBoard>().cells[1], "qu");
         assert_eq!(app.world().resource::<SolverBoard>().focus, Some(1));
         click_label(&mut app, "5 x 5");
         let board = app.world().resource::<SolverBoard>();
@@ -884,7 +878,7 @@ mod tests {
                 cells[..4].copy_from_slice(&["qu", "i", "t", "s"]);
                 cells[4..8].copy_from_slice(&["c", "a", "r", "d"]);
             } else {
-                cells[..4].copy_from_slice(&["q", "a", "t", "s"]);
+                cells[..4].copy_from_slice(&["c", "a", "t", "s"]);
                 cells[5..9].copy_from_slice(&["qu", "i", "t", "s"]);
             }
             fill(&mut app, &cells);
@@ -897,7 +891,7 @@ mod tests {
             let expected = if size == 4 {
                 vec!["quits", "cats", "quit", "cat"]
             } else {
-                vec!["quits", "qats", "quit"]
+                vec!["quits", "cats", "quit"]
             };
             assert_eq!(
                 board
@@ -912,6 +906,25 @@ mod tests {
                 assert_eq!(grid.word_for_path(&word.path).unwrap(), word.word);
             }
             let first = board.words[0].clone();
+            key(&mut app, KeyCode::KeyQ, Some("Q"));
+            key(&mut app, KeyCode::KeyU, Some("u"));
+            assert_eq!(app.world().resource::<SolverBoard>().cells, cells);
+            for (row, node) in app
+                .world_mut()
+                .query::<(&SolutionWord, &Node)>()
+                .iter(app.world())
+            {
+                assert_eq!(
+                    node.display != Display::None,
+                    matches!(row.word.as_str(), "quit" | "quits")
+                );
+            }
+            assert!(
+                app.world_mut()
+                    .query::<&Text>()
+                    .iter(app.world())
+                    .any(|text| text.0.starts_with("Search: QU\n2 matches"))
+            );
             let word_row = button(&mut app, &first.word.to_ascii_uppercase());
             let row = app.world().get::<SolutionWord>(word_row).unwrap();
             assert_eq!(row.path, first.path);
@@ -958,6 +971,8 @@ mod tests {
                     .count(),
                 0
             );
+            key(&mut app, KeyCode::KeyC, Some("c"));
+            assert_eq!(app.world().resource::<SolverBoard>().cells[0], "c");
         }
     }
 

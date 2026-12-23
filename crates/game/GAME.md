@@ -71,7 +71,7 @@ There may be an option to use different cubes in the future, but for now we shou
 6. A E E G M U
 7. A E G M N N
 8. A F I R S Y
-9. B J K Q X Z
+9. B J K Qu X Z
 10. C C E N S T
 11. C E I I L T
 12. C E I L P T

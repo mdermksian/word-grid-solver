@@ -8,6 +8,7 @@ use crate::board_solver::BoardSolverPlugin;
 use crate::content::ContentCatalog;
 use crate::game_setup::GameSetupPlugin;
 use crate::match_plugin::{ActiveMatch, GameSet};
+use crate::solutions::SolutionsPlugin;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, States)]
 #[states(scoped_entities)]
@@ -47,7 +48,7 @@ impl Plugin for FlowPlugin {
             .add_sub_state::<RoundScreen>()
             .add_systems(OnEnter(Screen::Loading), setup_loading_screen)
             .add_systems(OnEnter(Screen::Menu), setup_menu_screen)
-            .add_plugins((GameSetupPlugin, BoardSolverPlugin))
+            .add_plugins((GameSetupPlugin, BoardSolverPlugin, SolutionsPlugin))
             .add_systems(
                 Update,
                 (

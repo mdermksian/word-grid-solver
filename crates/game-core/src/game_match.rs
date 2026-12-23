@@ -628,7 +628,7 @@ mod tests {
 
     #[test]
     fn multi_letter_cube_counts_each_letter() {
-        let cubes = ["qu", "i", "z", "x"].map(|letter| Cube::new([letter]).unwrap());
+        let cubes = ["Q", "i", "z", "x"].map(|letter| Cube::new([letter]).unwrap());
         let rules = GameRules::new(
             2,
             4,

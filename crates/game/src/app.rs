@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use bevy::prelude::*;
+use bevy::{asset::AssetId, prelude::*};
 
 use crate::WordGridGamePlugin;
 
@@ -25,6 +25,14 @@ pub fn build_app() -> App {
     )
     .add_plugins(MeshPickingPlugin)
     .add_plugins(WordGridGamePlugin);
+
+    // Replace the font used by UI text that leaves its font source at the default.
+    let figtree = include_bytes!("../../../assets/fonts/Figtree-VariableFont_wght.ttf");
+    app.world_mut()
+        .resource_mut::<Assets<Font>>()
+        .insert(AssetId::default(), Font::from_bytes(figtree.to_vec()))
+        .expect("the default font asset ID must be valid");
+
     app
 }
 
