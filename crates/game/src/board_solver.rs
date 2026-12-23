@@ -71,6 +71,15 @@ impl SolverBoard {
             .all(|cell| !cell.is_empty() && cell.chars().all(|letter| letter.is_ascii_alphabetic()))
     }
 
+    fn delete_last_letter(&mut self, index: usize) {
+        let cell = &mut self.cells[index];
+        if cell.ends_with("qu") {
+            cell.truncate(cell.len() - 2);
+        } else {
+            cell.pop();
+        }
+    }
+
     fn move_focus(&mut self, reverse: bool) {
         self.focus = match (self.focus, reverse) {
             (Some(0), true) | (None, true) => Some(self.cells.len() - 1),
@@ -205,7 +214,7 @@ fn setup_screen(mut commands: Commands) {
                                     .with_children(|button| { button.spawn(text(format!("{size} x {size}"), 22.0, Color::WHITE)); });
                             }
                         });
-                        left.spawn(text("Typing in an empty tile advances automatically. Hold Shift for multi-letter tiles.\nTab/Enter: next tile. Shift+Tab: previous. Click a tile to edit.", 16.0, Color::WHITE));
+                        left.spawn(text("Empty tiles advance automatically. Q enters Qu. Hold Shift for other multi-letter tiles.\nTab/Enter: next tile. Shift+Tab: previous. Click a tile to edit.", 16.0, Color::WHITE));
                         left.spawn(Node { width: Val::Percent(100.0), flex_grow: 1.0, flex_basis: Val::Px(0.0),
                             min_height: Val::Px(0.0), justify_content: JustifyContent::Center, ..default() }).with_children(|area| {
                                 area.spawn((Node { height: Val::Percent(100.0), max_width: Val::Percent(100.0),
@@ -334,9 +343,9 @@ fn keyboard_input(
                     board.cells[index].clear();
                 } else if board.cells[index].is_empty() && index > 0 {
                     board.focus = Some(index - 1);
-                    board.cells[index - 1].pop();
+                    board.delete_last_letter(index - 1);
                 } else {
-                    board.cells[index].pop();
+                    board.delete_last_letter(index);
                 }
                 board.select_all = false;
                 board.error.clear();
@@ -357,7 +366,13 @@ fn keyboard_input(
                             board.cells[index].clear();
                             board.select_all = false;
                         }
-                        board.cells[index].push(letter.to_ascii_lowercase());
+                        let cell = &mut board.cells[index];
+                        match letter.to_ascii_lowercase() {
+                            'q' => cell.push_str("qu"),
+                            // Explicit Shift+Q, U on the same tile already has its U.
+                            'u' if cell == "qu" => {}
+                            letter => cell.push(letter),
+                        }
                         board.error.clear();
                         if was_empty && !(shift[0] || shift[1]) {
                             board.move_focus(false);
@@ -732,6 +747,23 @@ mod tests {
     }
 
     #[test]
+    fn q_enters_and_deletes_qu_as_one_tile() {
+        let mut app = solver_app();
+        key(&mut app, KeyCode::KeyQ, Some("q"));
+        let board = app.world().resource::<SolverBoard>();
+        assert_eq!(board.cells[0], "qu");
+        assert_eq!(board.focus, Some(1));
+        key(&mut app, KeyCode::KeyU, Some("u"));
+        assert_eq!(app.world().resource::<SolverBoard>().cells[1], "u");
+
+        click_label(&mut app, "QU");
+        key(&mut app, KeyCode::KeyQ, Some("Q"));
+        assert_eq!(app.world().resource::<SolverBoard>().cells[0], "qu");
+        key(&mut app, KeyCode::Backspace, None);
+        assert!(app.world().resource::<SolverBoard>().cells[0].is_empty());
+    }
+
+    #[test]
     fn auto_advance_respects_empty_tiles_and_shift_event_order() {
         let mut app = solver_app();
         key(&mut app, KeyCode::KeyA, Some("ab"));
@@ -801,7 +833,7 @@ mod tests {
         key(&mut app, KeyCode::KeyI, Some("i"));
         key(&mut app, KeyCode::ArrowLeft, None);
         key(&mut app, KeyCode::KeyQ, Some("q"));
-        assert_eq!(app.world().resource::<SolverBoard>().cells[1], "q");
+        assert_eq!(app.world().resource::<SolverBoard>().cells[1], "qu");
         assert_eq!(app.world().resource::<SolverBoard>().focus, Some(1));
         click_label(&mut app, "5 x 5");
         let board = app.world().resource::<SolverBoard>();
@@ -846,7 +878,7 @@ mod tests {
                 cells[..4].copy_from_slice(&["qu", "i", "t", "s"]);
                 cells[4..8].copy_from_slice(&["c", "a", "r", "d"]);
             } else {
-                cells[..4].copy_from_slice(&["q", "a", "t", "s"]);
+                cells[..4].copy_from_slice(&["c", "a", "t", "s"]);
                 cells[5..9].copy_from_slice(&["qu", "i", "t", "s"]);
             }
             fill(&mut app, &cells);
@@ -859,7 +891,7 @@ mod tests {
             let expected = if size == 4 {
                 vec!["quits", "cats", "quit", "cat"]
             } else {
-                vec!["quits", "qats", "quit"]
+                vec!["quits", "cats", "quit"]
             };
             assert_eq!(
                 board
