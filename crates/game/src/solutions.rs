@@ -9,6 +9,7 @@ use word_grid_solver::FoundWord;
 
 #[derive(Component)]
 pub(crate) struct SolutionWord {
+    pub word: String,
     pub path: Vec<usize>,
     pub was_submitted: bool,
 }
@@ -24,6 +25,7 @@ pub(crate) fn spawn_solution_words(
         list.spawn((
             Button,
             SolutionWord {
+                word: solved.word.clone(),
                 path: solved.path.clone(),
                 was_submitted,
             },

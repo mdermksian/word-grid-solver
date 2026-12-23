@@ -40,6 +40,24 @@ struct WordList;
 #[derive(Component)]
 struct ReviewWordList;
 
+#[derive(Component, Default)]
+struct ReviewSearch(String);
+
+fn search_label(prefix: &str, count: usize) -> String {
+    if prefix.is_empty() {
+        return format!("ALL SOLUTIONS - {count}\nType to search");
+    }
+    let matches = match count {
+        0 => "No matches".into(),
+        1 => "1 match".into(),
+        _ => format!("{count} matches"),
+    };
+    format!(
+        "Search: {}\n{matches}   Esc to clear",
+        prefix.to_ascii_uppercase()
+    )
+}
+
 #[derive(Component)]
 struct ReviewTitle;
 
@@ -156,6 +174,7 @@ impl Plugin for HudPlugin {
         .init_resource::<RenderedWordList>()
         .init_resource::<ReviewSolution>()
         .add_plugins(HandwritingPlugin)
+        .add_systems(Update, search_review_words.in_set(GameSet::Input))
         .add_systems(OnEnter(Screen::Match), setup_hud)
         .add_systems(
             OnEnter(RoundScreen::Review),
@@ -260,7 +279,8 @@ fn setup_review(mut commands: Commands, game: Res<ActiveMatch>, solution: Res<Re
                 ReviewSummary,
             ));
             parent.spawn((
-                Text::new(format!("ALL SOLUTIONS - {}", solution.words.len())),
+                ReviewSearch::default(),
+                Text::new(search_label("", solution.words.len())),
                 TextFont {
                     font_size: FontSize::Px(17.0),
                     ..default()
@@ -367,6 +387,56 @@ fn review_buttons(interactions: ReviewButtonQuery, mut intents: MessageWriter<Pl
         } else if return_to_menu {
             intents.write(PlayerIntent::LeaveMatch);
         }
+    }
+}
+
+fn search_review_words(
+    mut events: MessageReader<KeyboardInput>,
+    mut search: Query<(&mut ReviewSearch, &mut Text)>,
+    mut list: Query<&mut ScrollPosition, With<ReviewWordList>>,
+    mut rows: Query<(&SolutionWord, &mut Node)>,
+) {
+    let Ok((mut search, mut label)) = search.single_mut() else {
+        // Discard gameplay keystrokes before entering review.
+        events.clear();
+        return;
+    };
+    for event in events.read().filter(|event| event.state.is_pressed()) {
+        match event.key_code {
+            KeyCode::Backspace => {
+                search.0.pop();
+            }
+            KeyCode::Escape => search.0.clear(),
+            _ => {
+                if let Some(text) = &event.text {
+                    search.0.extend(
+                        text.chars()
+                            .filter(char::is_ascii_alphabetic)
+                            .map(|c| c.to_ascii_lowercase()),
+                    );
+                }
+            }
+        }
+    }
+    if !search.is_changed() {
+        return;
+    }
+
+    let mut count = 0;
+    for (word, mut node) in &mut rows {
+        let display = if word.word.starts_with(&search.0) {
+            count += 1;
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    label.0 = search_label(&search.0, count);
+    if let Ok(mut scroll) = list.single_mut() {
+        scroll.y = 0.0;
     }
 }
 
@@ -898,6 +968,59 @@ mod tests {
         flow::{FlowPlugin, RoundScreen, Screen},
         match_plugin::{ActiveMatch, GameSet, LOCAL_PLAYER, MatchPlugin, PlayerIntent},
     };
+
+    #[test]
+    fn review_search_filters_prefixes_and_resets_scroll() {
+        let mut app = App::new();
+        app.add_message::<KeyboardInput>()
+            .add_systems(Update, super::search_review_words);
+        let heading = app
+            .world_mut()
+            .spawn((super::ReviewSearch::default(), Text::default()))
+            .id();
+        let list = app
+            .world_mut()
+            .spawn((super::ReviewWordList, ScrollPosition::default()))
+            .id();
+        let rows = ["cat", "car", "scat"].map(|word| {
+            app.world_mut()
+                .spawn((
+                    super::SolutionWord {
+                        word: word.into(),
+                        path: vec![],
+                        was_submitted: word == "cat",
+                    },
+                    Node::default(),
+                ))
+                .id()
+        });
+        app.update();
+        app.world_mut().get_mut::<ScrollPosition>(list).unwrap().y = 100.0;
+        for (key_code, text, visible, status) in [
+            (KeyCode::KeyC, "C", [true, true, false], "2 matches"),
+            (KeyCode::KeyA, "a", [true, true, false], "2 matches"),
+            (KeyCode::KeyT, "t", [true, false, false], "1 match"),
+            (KeyCode::KeyX, "x", [false; 3], "No matches"),
+            (KeyCode::Backspace, "", [true, false, false], "1 match"),
+            (KeyCode::Escape, "", [true; 3], "ALL SOLUTIONS - 3"),
+        ] {
+            app.world_mut().write_message(KeyboardInput {
+                key_code,
+                logical_key: Key::Character(text.into()),
+                state: ButtonState::Pressed,
+                text: Some(text.into()),
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+            });
+            app.update();
+            assert_eq!(
+                rows.map(|id| app.world().get::<Node>(id).unwrap().display != Display::None),
+                visible
+            );
+            assert!(app.world().get::<Text>(heading).unwrap().0.contains(status));
+            assert_eq!(app.world().get::<ScrollPosition>(list).unwrap().y, 0.0);
+        }
+    }
 
     fn press_menu_button(app: &mut App, label: &str) -> Entity {
         let entity = app
