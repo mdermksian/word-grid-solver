@@ -20,6 +20,8 @@ const DIE_SIZE: f32 = 1.0;
 const DIE_SPACING: f32 = 1.25;
 const FACE_OFFSET: f32 = DIE_SIZE / 2.0 + 0.003;
 const LABEL_IMAGE_SIZE: u32 = 512;
+const UNDERLINE_GAP: u32 = 10;
+const UNDERLINE_THICKNESS: u32 = 12;
 const LABEL_FACE_SIZE: f32 = 1.64;
 
 #[derive(Component)]
@@ -323,6 +325,18 @@ fn label_image(label: &str) -> Image {
         let glyph = glyph_id.with_scale_and_position(scale, point(x, baseline));
         if let Some(outline) = font.outline_glyph(glyph) {
             let bounds = outline.px_bounds();
+            // Bake the orientation mark into the texture so it turns with the face.
+            if matches!(label, "M" | "W" | "N" | "Z") {
+                let left = bounds.min.x as u32;
+                let right = (bounds.max.x as u32).min(LABEL_IMAGE_SIZE);
+                let top = bounds.max.y as u32 + UNDERLINE_GAP;
+                for row in top..(top + UNDERLINE_THICKNESS).min(LABEL_IMAGE_SIZE) {
+                    for col in left..right {
+                        let pixel = ((row * LABEL_IMAGE_SIZE + col) * 4) as usize;
+                        pixels[pixel + 3] = 255;
+                    }
+                }
+            }
             outline.draw(|glyph_x, glyph_y, coverage| {
                 let image_x = glyph_x as i32 + bounds.min.x as i32;
                 let image_y = glyph_y as i32 + bounds.min.y as i32;
@@ -527,12 +541,34 @@ fn draw_highlight(game: Res<ActiveMatch>, highlight: Res<HighlightState>, mut gi
 #[cfg(test)]
 mod tests {
     use super::{
-        BoardHighlightRequest, HighlightState, consume_highlight_requests, cube_orientations,
-        displayed_labels, face_layouts, grid_positions, orientation_for_top_face,
+        BoardHighlightRequest, HighlightState, LABEL_IMAGE_SIZE, consume_highlight_requests,
+        cube_orientations, displayed_labels, face_layouts, grid_positions, label_image,
+        orientation_for_top_face,
     };
     use bevy::prelude::*;
 
     use crate::match_plugin::MatchNotice;
+
+    #[test]
+    fn ambiguous_faces_have_a_separate_solid_line_below_the_letter() {
+        for label in ["M", "W", "N", "Z", "A", "Qu"] {
+            let pixels = label_image(label).data.unwrap();
+            let row_width = LABEL_IMAGE_SIZE as usize * 4;
+            let ink: Vec<_> = pixels
+                .chunks_exact(row_width)
+                .map(|row| row[3..].iter().step_by(4).filter(|&&a| a > 0).count())
+                .collect();
+            let bottom = ink.iter().rposition(|&width| width > 0).unwrap();
+            let gap = ink[..bottom].iter().rposition(|&width| width == 0).unwrap();
+            if matches!(label, "A" | "Qu") {
+                assert!(ink[..gap].iter().all(|&width| width == 0), "{label}");
+            } else {
+                let width = *ink.iter().max().unwrap();
+                assert!(ink[..gap].iter().any(|&w| w > 0), "{label}");
+                assert!(ink[gap + 1..=bottom].iter().all(|&w| w == width), "{label}");
+            }
+        }
+    }
 
     #[test]
     fn grid_positions_are_centered_for_multiple_sizes() {
