@@ -3,10 +3,7 @@
 
 use std::collections::HashSet;
 
-use bevy::input::{
-    keyboard::KeyboardInput,
-    mouse::{MouseScrollUnit, MouseWheel},
-};
+use bevy::input::keyboard::KeyboardInput;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use bevy::ui::InteractionDisabled;
@@ -16,7 +13,7 @@ use word_grid_solver::{FoundWord, GridSolver, WordGrid};
 use crate::content::{ContentCatalog, DictionaryAsset};
 use crate::flow::{MenuNavigationButton, Screen};
 use crate::match_plugin::GameSet;
-use crate::solutions::{SolutionWord, spawn_solution_words};
+use crate::solutions::{SolutionWord, spawn_solution_list};
 
 const GOLD: Color = Color::srgb(1.0, 0.86, 0.55);
 const BUTTON: Color = Color::srgb(0.28, 0.18, 0.11);
@@ -103,8 +100,6 @@ struct GridContainer;
 struct ResultsContainer;
 #[derive(Component)]
 struct SolverStatus;
-#[derive(Component)]
-struct ResultsHeading;
 
 pub(crate) struct BoardSolverPlugin;
 
@@ -131,7 +126,7 @@ impl Plugin for BoardSolverPlugin {
             )
             .add_systems(
                 Update,
-                (render_grid, render_results, refresh_view, scroll_results)
+                (render_grid, render_results, refresh_view)
                     .chain()
                     .in_set(GameSet::Presentation)
                     .run_if(in_state(Screen::SolveBoard)),
@@ -224,13 +219,7 @@ fn setup_screen(mut commands: Commands) {
                                 .with_children(|button| { button.spawn(text("Solve another board", 22.0, Color::WHITE)); });
                         });
                     });
-                body.spawn((panel_node(), BackgroundColor(Color::srgba(0.08, 0.06, 0.04, 0.96))))
-                    .with_children(|right| {
-                        right.spawn((text("ALL SOLUTIONS", 28.0, GOLD), ResultsHeading));
-                        right.spawn((Node { width: Val::Percent(100.0), flex_grow: 1.0, min_height: Val::Px(0.0),
-                            flex_direction: FlexDirection::Column, row_gap: Val::Px(5.0), overflow: Overflow::scroll_y(), ..default() },
-                            ScrollPosition::default(), ResultsContainer));
-                    });
+                body.spawn((panel_node(), BackgroundColor(Color::srgba(0.08, 0.06, 0.04, 0.96)), ResultsContainer));
             });
     });
 }
@@ -455,41 +444,44 @@ fn render_grid(
 fn render_results(
     mut commands: Commands,
     board: Res<SolverBoard>,
-    mut lists: Query<(Entity, &mut ScrollPosition), With<ResultsContainer>>,
+    lists: Query<Entity, With<ResultsContainer>>,
     mut rendered: Local<Option<(Entity, Stage)>>,
 ) {
-    let Ok((list, mut scroll)) = lists.single_mut() else {
+    let Ok(list) = lists.single() else {
         return;
     };
     if *rendered == Some((list, board.stage)) {
         return;
     }
     *rendered = Some((list, board.stage));
-    scroll.0 = Vec2::ZERO;
     commands.entity(list).despawn_related::<Children>();
-    commands
-        .entity(list)
-        .with_children(|content| match board.stage {
-            Stage::Editing => {
-                content.spawn(text(
-                    "Complete the board, then choose Solve grid.",
-                    20.0,
-                    Color::WHITE,
-                ));
+    commands.entity(list).with_children(|content| {
+        let hint = match board.stage {
+            Stage::Editing => "Complete the board, then choose Solve grid.",
+            Stage::Solving => "Solving...",
+            Stage::Solved if board.words.is_empty() => "No words found for this board.",
+            Stage::Solved => {
+                spawn_solution_list(
+                    content,
+                    &board.words,
+                    board.rules.scoring(),
+                    &HashSet::new(),
+                    28.0,
+                );
+                return;
             }
-            Stage::Solving => {
-                content.spawn(text("Solving...", 20.0, GOLD));
-            }
-            Stage::Solved if board.words.is_empty() => {
-                content.spawn(text("No words found for this board.", 20.0, Color::WHITE));
-            }
-            Stage::Solved => spawn_solution_words(
-                content,
-                &board.words,
-                board.rules.scoring(),
-                &HashSet::new(),
-            ),
-        });
+        };
+        content.spawn(text("ALL SOLUTIONS", 28.0, GOLD));
+        content.spawn(text(
+            hint,
+            20.0,
+            if board.stage == Stage::Solving {
+                GOLD
+            } else {
+                Color::WHITE
+            },
+        ));
+    });
 }
 
 type SolverLabels<'w, 's> = Query<
@@ -500,7 +492,6 @@ type SolverLabels<'w, 's> = Query<
         Option<&'static TileLabel>,
         Option<&'static PathOrder>,
         Has<SolverStatus>,
-        Has<ResultsHeading>,
     ),
 >;
 type SolverButtons<'w, 's> = Query<
@@ -523,7 +514,7 @@ fn refresh_view(
     mut buttons: SolverButtons,
     mut words: Query<(&SolutionWord, &Interaction, &mut BackgroundColor), Without<SolverAction>>,
 ) {
-    for (mut label, cell, order, status, heading) in &mut labels {
+    for (mut label, cell, order, status) in &mut labels {
         if let Some(cell) = cell {
             label.0 = if board.cells[cell.0].is_empty() {
                 "_".into()
@@ -552,13 +543,6 @@ fn refresh_view(
                     Stage::Solving => "Solving...".into(),
                     Stage::Solved => "Click a word to highlight its numbered path.".into(),
                 }
-            };
-        }
-        if heading {
-            label.0 = if board.stage == Stage::Solved {
-                format!("ALL SOLUTIONS - {}", board.words.len())
-            } else {
-                "ALL SOLUTIONS".into()
             };
         }
     }
@@ -625,34 +609,12 @@ fn refresh_view(
     }
 }
 
-fn scroll_results(
-    mut wheel: MessageReader<MouseWheel>,
-    mut lists: Query<(&mut ScrollPosition, &ComputedNode), With<ResultsContainer>>,
-) {
-    let delta = wheel
-        .read()
-        .map(|event| {
-            -event.y
-                * if event.unit == MouseScrollUnit::Line {
-                    24.0
-                } else {
-                    1.0
-                }
-        })
-        .sum::<f32>();
-    for (mut scroll, computed) in &mut lists {
-        let max_offset = (computed.content_size().y - computed.size().y).max(0.0)
-            * computed.inverse_scale_factor();
-        scroll.y = (scroll.y + delta).clamp(0.0, max_offset);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::flow::FlowPlugin;
     use bevy::{
-        input::{ButtonState, keyboard::Key},
+        input::{ButtonState, keyboard::Key, mouse::MouseWheel},
         state::app::StatesPlugin,
     };
     use std::time::{Duration, Instant};
@@ -912,6 +874,25 @@ mod tests {
                 assert_eq!(grid.word_for_path(&word.path).unwrap(), word.word);
             }
             let first = board.words[0].clone();
+            key(&mut app, KeyCode::KeyQ, Some("Q"));
+            key(&mut app, KeyCode::KeyU, Some("u"));
+            assert_eq!(app.world().resource::<SolverBoard>().cells, cells);
+            for (row, node) in app
+                .world_mut()
+                .query::<(&SolutionWord, &Node)>()
+                .iter(app.world())
+            {
+                assert_eq!(
+                    node.display != Display::None,
+                    matches!(row.word.as_str(), "quit" | "quits")
+                );
+            }
+            assert!(
+                app.world_mut()
+                    .query::<&Text>()
+                    .iter(app.world())
+                    .any(|text| text.0.starts_with("Search: QU\n2 matches"))
+            );
             let word_row = button(&mut app, &first.word.to_ascii_uppercase());
             let row = app.world().get::<SolutionWord>(word_row).unwrap();
             assert_eq!(row.path, first.path);
@@ -958,6 +939,8 @@ mod tests {
                     .count(),
                 0
             );
+            key(&mut app, KeyCode::KeyC, Some("c"));
+            assert_eq!(app.world().resource::<SolverBoard>().cells[0], "c");
         }
     }
 
