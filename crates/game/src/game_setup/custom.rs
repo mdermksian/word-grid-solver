@@ -228,7 +228,7 @@ pub(super) fn spawn_editor(parent: &mut ChildSpawnerCommands, draft: &CustomGame
         draft,
     );
     parent.spawn(text(
-        "Endless rounds end only when you press End round.",
+        "Endless rounds end only when you press Finish.",
         16.0,
         GOLD,
     ));

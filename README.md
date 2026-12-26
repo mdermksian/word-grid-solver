@@ -48,7 +48,10 @@ Click a numeric field to replace its value; Tab/Shift+Tab move between fields,
 Ctrl+A selects the whole value, and Enter/Escape leave the field. Invalid values
 show an error and disable Start game. Custom edits remain while switching presets
 within the setup screen and reset when you reopen it.
-Endless rounds show NO LIMIT and continue until you press END ROUND.
+Endless rounds show NO LIMIT and continue until you press **Finish**.
+
+Click the notebook to slide it off the left side of the screen. Click the
+visible edge to bring it back. The notebook keeps recording words while hidden.
 
 Each round animates the authoritative board roll, starts the configured timer
 after the dice settle (unless Endless), accepts clicked paths or typed words, and ends in a review

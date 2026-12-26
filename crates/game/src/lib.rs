@@ -11,6 +11,7 @@ mod game_setup;
 pub mod handwriting;
 mod hud;
 mod match_plugin;
+mod score_sheet;
 mod solutions;
 
 use bevy::prelude::*;

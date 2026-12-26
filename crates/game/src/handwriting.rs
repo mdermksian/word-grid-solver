@@ -254,35 +254,66 @@ impl Handwriting {
         }
     }
 
-    fn advance(&mut self, seconds: f32) {
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn is_writing(&self) -> bool {
+        self.revealed < self.length
+    }
+
+    pub(crate) fn advance(&mut self, seconds: f32) {
         if self.revealed < self.length {
             self.reveal((self.revealed + self.style.ems_per_second * seconds).min(self.length));
         }
     }
 
-    fn paint(&self, size: UVec2, scale_factor: f32) -> Option<Image> {
-        let mut pixmap = Pixmap::new(size.x, size.y)?;
-        let em_px = self.style.font_size * scale_factor;
+    /// Draw on a shared surface, anchored to a rule. Fit long words to the column.
+    pub(crate) fn draw_on(
+        &self,
+        surface: &mut Pixmap,
+        paint: &Paint,
+        origin: Vec2,
+        max_width: f32,
+        scale: f32,
+    ) -> f32 {
         let width = self.style.stroke_width / self.style.font_size;
-        let visible_glyphs = self
-            .glyphs
-            .iter()
-            .take_while(|glyph| glyph.start < self.revealed);
-        let (left_edge, right_edge) =
-            visible_glyphs
-                .clone()
-                .fold((0.0_f32, 0.0_f32), |(left, right), placed| {
-                    let glyph = self.font.glyph(placed.character);
-                    (
-                        left.min(placed.x + glyph.left_edge),
-                        right.max(placed.x + glyph.right_edge),
-                    )
-                });
-        let view_left = left_edge.max(right_edge + width - size.x as f32 / em_px);
-        let baseline = (size.y as f32 + em_px * (self.font.0.ascent + self.font.0.descent)) * 0.5;
+        let (left, right) = self.bounds(false);
+        let span = right - left + width;
+        let em = self.style.font_size.min(max_width / span);
+        let px = em * scale;
+        self.stroke(
+            surface,
+            paint,
+            tiny_skia::Transform::from_row(px, 0., 0., -px, origin.x * scale, origin.y * scale),
+            left,
+        );
+        span * em
+    }
 
+    fn bounds(&self, visible_only: bool) -> (f32, f32) {
+        self.glyphs
+            .iter()
+            .take_while(|g| !visible_only || g.start < self.revealed)
+            .fold((0.0_f32, 0.0_f32), |(left, right), placed| {
+                let glyph = self.font.glyph(placed.character);
+                (
+                    left.min(placed.x + glyph.left_edge),
+                    right.max(placed.x + glyph.right_edge),
+                )
+            })
+    }
+
+    fn stroke(
+        &self,
+        pixmap: &mut Pixmap,
+        paint: &Paint,
+        transform: tiny_skia::Transform,
+        view_left: f32,
+    ) {
+        let width = self.style.stroke_width / self.style.font_size;
         let mut path = PathBuilder::new();
-        for placed in visible_glyphs {
+        for placed in self.glyphs.iter().take_while(|g| g.start < self.revealed) {
             let glyph = self.font.glyph(placed.character);
             let offset = placed.x + width * 0.5 - view_left;
             if offset + glyph.right_edge + width * 0.5 >= 0.0 {
@@ -292,17 +323,33 @@ impl Handwriting {
         if let Some(path) = path.finish() {
             pixmap.stroke_path(
                 &path,
-                &Paint::default(),
+                paint,
                 &Stroke {
                     width,
                     line_cap: LineCap::Round,
                     line_join: LineJoin::Round,
                     ..Default::default()
                 },
-                tiny_skia::Transform::from_row(em_px, 0.0, 0.0, -em_px, 0.0, baseline),
+                transform,
                 None,
             );
         }
+    }
+
+    fn paint(&self, size: UVec2, scale_factor: f32) -> Option<Image> {
+        let mut pixmap = Pixmap::new(size.x, size.y)?;
+        let em_px = self.style.font_size * scale_factor;
+        let width = self.style.stroke_width / self.style.font_size;
+        let (left_edge, right_edge) = self.bounds(true);
+        let view_left = left_edge.max(right_edge + width - size.x as f32 / em_px);
+        let baseline = (size.y as f32 + em_px * (self.font.0.ascent + self.font.0.descent)) * 0.5;
+
+        self.stroke(
+            &mut pixmap,
+            &Paint::default(),
+            tiny_skia::Transform::from_row(em_px, 0., 0., -em_px, 0., baseline),
+            view_left,
+        );
 
         // Use straight-alpha white so Bevy can tint the ink with ImageNode::color.
         let mut pixels = pixmap.take();
