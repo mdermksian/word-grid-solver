@@ -11,30 +11,15 @@ use word_grid_solver::{FoundWord, GridSolver};
 use crate::board::BoardHighlightRequest;
 use crate::content::{ContentCatalog, DictionaryAsset};
 use crate::flow::{RoundScreen, Screen};
-use crate::handwriting::{Handwriting, HandwritingPlugin, HandwritingStyle, StrokeFont};
 use crate::match_plugin::{ActiveMatch, GameSet, LOCAL_PLAYER, MatchNotice, PlayerIntent};
-use crate::solutions::{SolutionWord, scroll_list, spawn_solution_list};
-
-const DRAFT_EMS_PER_SECOND: f32 = 24.0;
-const DRAFT_HEIGHT: f32 = 44.0;
-
-#[derive(Component)]
-struct HudInput;
-
-#[derive(Component)]
-struct HudFeedback;
-
-#[derive(Component)]
-struct RoundTotal;
+use crate::score_sheet::{self, ScoreSheet, SheetFonts};
+use crate::solutions::{SolutionWord, spawn_solution_list};
 
 #[derive(Component)]
 struct RoundTimer;
 
 #[derive(Component)]
 struct EndRoundButton;
-
-#[derive(Component)]
-struct WordList;
 
 #[derive(Component)]
 struct ReviewTitle;
@@ -55,47 +40,12 @@ struct ReturnToMenuButton;
 pub(crate) struct InputDraft {
     pub path: Vec<usize>,
     pub typed: String,
-    pub feedback: String,
-}
-
-#[derive(Resource, Default, PartialEq, Eq)]
-struct RenderedWordList {
-    completed_rounds: usize,
-    submissions: usize,
-    active: bool,
 }
 
 #[derive(Resource, Default)]
 struct ReviewSolution {
     words: Vec<FoundWord>,
 }
-
-#[derive(Resource)]
-struct HudFonts {
-    draft: StrokeFont,
-    submitted_word: Handle<Font>,
-}
-
-impl FromWorld for HudFonts {
-    fn from_world(world: &mut World) -> Self {
-        let draft = StrokeFont::from_svg(include_str!("../../../assets/fonts/EMSNeato.svg"))
-            .expect("EMS Neato must be a valid SVG stroke font");
-        let submitted_word = world.resource_mut::<Assets<Font>>().add(Font::from_bytes(
-            include_bytes!("../../../assets/fonts/BadScript-Regular.ttf").to_vec(),
-        ));
-        Self {
-            draft,
-            submitted_word,
-        }
-    }
-}
-
-type HudQueries<'w, 's> = (
-    Query<'w, 's, &'static mut Text, With<HudFeedback>>,
-    Query<'w, 's, &'static mut Text, With<RoundTotal>>,
-    Query<'w, 's, &'static mut Text, With<RoundTimer>>,
-    Query<'w, 's, &'static mut Node, With<EndRoundButton>>,
-);
 
 type ReviewQueries<'w, 's> = (
     Query<'w, 's, &'static mut Text, With<ReviewTitle>>,
@@ -132,42 +82,42 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(InputDraft {
-            feedback: "Click adjacent dice; type a word; Enter submits.".into(),
-            ..default()
-        })
-        .init_resource::<Assets<Font>>()
-        .init_resource::<HudFonts>()
-        .init_resource::<RenderedWordList>()
-        .init_resource::<ReviewSolution>()
-        .add_plugins(HandwritingPlugin)
-        .add_systems(OnEnter(Screen::Match), setup_hud)
-        .add_systems(
-            OnEnter(RoundScreen::Review),
-            (prepare_review_solution, setup_review).chain(),
-        )
-        .add_systems(
-            Update,
-            (keyboard_input, end_round_button)
-                .in_set(GameSet::Input)
-                .run_if(in_state(RoundScreen::Playing)),
-        )
-        .add_systems(
-            Update,
-            (review_buttons, review_word_buttons)
-                .in_set(GameSet::Input)
-                .run_if(in_state(RoundScreen::Review)),
-        )
-        .add_systems(
-            Update,
-            (
-                scroll_list::<WordList>.run_if(not(in_state(RoundScreen::Review))),
-                (consume_notices, refresh_draft, refresh_hud, refresh_review).chain(),
+        app.init_resource::<InputDraft>()
+            .init_resource::<Assets<Font>>()
+            .init_resource::<SheetFonts>()
+            .init_resource::<ReviewSolution>()
+            .add_plugins(crate::handwriting::HandwritingPlugin)
+            .add_systems(OnEnter(Screen::Match), setup_hud)
+            .add_systems(
+                OnEnter(RoundScreen::Review),
+                (prepare_review_solution, setup_review).chain(),
             )
-                .in_set(GameSet::Presentation)
-                .run_if(in_state(Screen::Match))
-                .run_if(resource_exists::<ActiveMatch>),
-        );
+            .add_systems(
+                Update,
+                (keyboard_input, end_round_button)
+                    .in_set(GameSet::Input)
+                    .run_if(in_state(RoundScreen::Playing)),
+            )
+            .add_systems(
+                Update,
+                (review_buttons, review_word_buttons)
+                    .in_set(GameSet::Input)
+                    .run_if(in_state(RoundScreen::Review)),
+            )
+            .add_systems(
+                Update,
+                (
+                    consume_notices,
+                    score_sheet::update,
+                    score_sheet::present,
+                    refresh_hud,
+                    refresh_review,
+                )
+                    .chain()
+                    .in_set(GameSet::Presentation)
+                    .run_if(in_state(Screen::Match))
+                    .run_if(resource_exists::<ActiveMatch>),
+            );
     }
 }
 
@@ -362,37 +312,30 @@ fn review_word_buttons(
     }
 }
 
-fn setup_hud(mut commands: Commands, fonts: Res<HudFonts>) {
+fn setup_hud(mut commands: Commands, fonts: Res<SheetFonts>, images: Res<Assets<Image>>) {
+    commands.spawn((
+        ScoreSheet::bundle(&fonts, &images),
+        DespawnOnExit(Screen::Match),
+    ));
+
+    // Only the timer contributes to the centered width. The button sits outside it.
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(16.0),
-                top: Val::Px(16.0),
-                width: Val::Px(300.0),
-                height: Val::Px(560.0),
-                padding: UiRect::all(Val::Px(16.0)),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(10.0),
-                border_radius: BorderRadius::all(Val::Px(12.0)),
+                left: Val::Percent(50.),
+                top: Val::Vh(2.),
+                align_items: AlignItems::Center,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.08, 0.06, 0.04, 0.88)),
+            UiTransform::from_translation(Val2::percent(-50., 0.)),
             DespawnOnExit(Screen::Match),
         ))
         .with_children(|parent| {
             parent.spawn((
-                Text::new("WORD GRID"),
-                TextFont {
-                    font_size: FontSize::Px(24.0),
-                    ..default()
-                },
-                TextColor::WHITE,
-            ));
-            parent.spawn((
                 Text::new("03:00"),
                 TextFont {
-                    font_size: FontSize::Px(36.0),
+                    font_size: FontSize::Px(36.),
                     ..default()
                 },
                 TextColor(Color::srgb(1.0, 0.82, 0.35)),
@@ -400,93 +343,28 @@ fn setup_hud(mut commands: Commands, fonts: Res<HudFonts>) {
             ));
             parent
                 .spawn((
-                    Node {
-                        width: Val::Percent(100.0),
-                        min_height: Val::Px(42.0),
-                        padding: UiRect::horizontal(Val::Px(12.0)),
-                        align_items: AlignItems::Center,
-                        border_radius: BorderRadius::all(Val::Px(6.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::WHITE),
-                ))
-                .with_children(|input| {
-                    input.spawn((
-                        Node {
-                            width: Val::Percent(100.0),
-                            height: Val::Px(DRAFT_HEIGHT),
-                            ..default()
-                        },
-                        ImageNode {
-                            color: Color::BLACK,
-                            ..default()
-                        },
-                        Handwriting::new(
-                            fonts.draft.clone(),
-                            HandwritingStyle {
-                                font_size: 28.0,
-                                stroke_width: 1.75,
-                                ems_per_second: DRAFT_EMS_PER_SECOND,
-                            },
-                        ),
-                        HudInput,
-                    ));
-                });
-            parent.spawn((
-                Text::new("Click dice or type a word, then press Enter."),
-                TextFont {
-                    font_size: FontSize::Px(15.0),
-                    ..default()
-                },
-                TextColor(Color::srgb(0.95, 0.7, 0.5)),
-                HudFeedback,
-            ));
-            parent.spawn((
-                Text::new("FOUND WORDS"),
-                TextFont {
-                    font_size: FontSize::Px(17.0),
-                    ..default()
-                },
-                TextColor::WHITE,
-            ));
-            parent.spawn((
-                Node {
-                    width: Val::Percent(100.0),
-                    flex_grow: 1.0,
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.0),
-                    overflow: Overflow::scroll_y(),
-                    ..default()
-                },
-                ScrollPosition::default(),
-                WordList,
-            ));
-            parent.spawn((
-                Text::new("ROUND TOTAL: 0"),
-                TextFont {
-                    font_size: FontSize::Px(20.0),
-                    ..default()
-                },
-                TextColor::WHITE,
-                RoundTotal,
-            ));
-            parent
-                .spawn((
                     Button,
                     EndRoundButton,
                     Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Px(46.0),
+                        position_type: PositionType::Absolute,
+                        left: Val::Percent(100.),
+                        margin: UiRect::left(Val::Px(16.)),
+                        padding: UiRect::axes(Val::Px(16.), Val::Px(7.)),
                         display: Display::None,
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::Center,
-                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        border_radius: BorderRadius::all(Val::Px(8.)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgb(0.28, 0.18, 0.11)),
+                    BackgroundColor(Color::srgba(0.08, 0.06, 0.04, 0.75)),
                 ))
                 .with_children(|button| {
-                    button.spawn((Text::new("END ROUND"), TextColor::WHITE));
+                    button.spawn((
+                        Text::new("Finish"),
+                        TextFont {
+                            font_size: FontSize::Px(18.),
+                            ..default()
+                        },
+                        TextColor::WHITE,
+                    ));
                 });
         });
 }
@@ -505,35 +383,31 @@ fn end_round_button(
 
 fn keyboard_input(
     mut events: MessageReader<KeyboardInput>,
-    keys: Res<ButtonInput<KeyCode>>,
     mut input: ResMut<InputDraft>,
     mut intents: MessageWriter<PlayerIntent>,
 ) {
-    for event in events.read() {
-        if !event.state.is_pressed() {
-            continue;
+    // Process Enter in sequence so letters typed later in this frame start the next line.
+    for event in events.read().filter(|event| event.state.is_pressed()) {
+        match event.key_code {
+            KeyCode::Backspace => delete_last_input(&mut input),
+            KeyCode::Escape => {
+                input.path.clear();
+                input.typed.clear();
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                if !input.typed.is_empty() {
+                    intents.write(PlayerIntent::SubmitText(std::mem::take(&mut input.typed)));
+                } else if !input.path.is_empty() {
+                    intents.write(PlayerIntent::SubmitPath(std::mem::take(&mut input.path)));
+                }
+            }
+            _ => {
+                if let Some(text) = &event.text {
+                    input.typed.push_str(text);
+                    input.path.clear();
+                }
+            }
         }
-        if event.key_code == KeyCode::Backspace {
-            delete_last_input(&mut input);
-        } else if event.key_code == KeyCode::Enter {
-            continue;
-        } else if let Some(text) = &event.text {
-            input.typed.push_str(text);
-            input.path.clear();
-        }
-    }
-    if keys.just_pressed(KeyCode::Escape) {
-        input.path.clear();
-        input.typed.clear();
-    }
-    if keys.just_pressed(KeyCode::Enter) {
-        if input.typed.is_empty() {
-            intents.write(PlayerIntent::SubmitPath(input.path.clone()));
-        } else {
-            intents.write(PlayerIntent::SubmitText(input.typed.clone()));
-        }
-        input.path.clear();
-        input.typed.clear();
     }
 }
 
@@ -547,185 +421,34 @@ fn delete_last_input(input: &mut InputDraft) {
 
 fn consume_notices(mut notices: MessageReader<MatchNotice>, mut input: ResMut<InputDraft>) {
     for notice in notices.read() {
-        match notice {
-            MatchNotice::RoundStarted => {
-                input.path.clear();
-                input.typed.clear();
-                input.feedback = "Rolling the dice...".into();
-            }
-            MatchNotice::RoundBegan => {
-                input.feedback = "Go! Click adjacent dice or type a word.".into();
-            }
-            MatchNotice::SubmissionAccepted(submission) => {
-                input.feedback = format!(
-                    "Accepted {} (+{})",
-                    submission.word().to_uppercase(),
-                    submission.base_score()
-                );
-            }
-            MatchNotice::SubmissionRejected(error) => input.feedback.clone_from(error),
-            MatchNotice::RoundFinished(_) => {
-                input.path.clear();
-                input.typed.clear();
-                input.feedback = "Time! Review your round.".into();
-            }
-            MatchNotice::MatchFinished => {
-                input.feedback = "Match complete.".into();
-            }
-            MatchNotice::MatchExited => {
-                input.path.clear();
-                input.typed.clear();
-            }
+        if matches!(
+            notice,
+            MatchNotice::RoundStarted | MatchNotice::RoundFinished(_) | MatchNotice::MatchExited
+        ) {
+            input.path.clear();
+            input.typed.clear();
         }
-    }
-}
-
-fn refresh_draft(
-    game: Res<ActiveMatch>,
-    input: Res<InputDraft>,
-    mut draft: Query<&mut Handwriting, With<HudInput>>,
-) {
-    let Ok(mut draft) = draft.single_mut() else {
-        return;
-    };
-    if input.typed.is_empty() {
-        let word = game
-            .0
-            .current_round()
-            .and_then(|round| round.board().grid().word_for_path(&input.path).ok())
-            .unwrap_or_default();
-        draft.set_text(&word.to_lowercase(), false);
-    } else {
-        draft.set_text(&input.typed.to_lowercase(), true);
     }
 }
 
 fn refresh_hud(
     game: Res<ActiveMatch>,
-    input: Res<InputDraft>,
-    fonts: Res<HudFonts>,
-    mut commands: Commands,
-    mut queries: ParamSet<HudQueries>,
-    word_list: Query<Entity, With<WordList>>,
-    mut rendered: ResMut<RenderedWordList>,
+    mut timer: Query<&mut Text, With<RoundTimer>>,
+    mut finish: Query<&mut Node, With<EndRoundButton>>,
 ) {
-    if let Ok(mut text) = queries.p0().single_mut() {
-        text.0 = input.feedback.clone();
-    }
-    if let Ok(mut text) = queries.p1().single_mut() {
-        let score = if game.0.current_round().is_some() {
-            game.0.current_score(LOCAL_PLAYER).unwrap_or_default()
-        } else {
-            game.0
-                .completed_rounds()
-                .last()
-                .and_then(|round| round.player(LOCAL_PLAYER))
-                .map_or(0, |player| player.score())
-        };
-        text.0 = format!("ROUND TOTAL: {score}");
-    }
-    if let Ok(mut text) = queries.p2().single_mut() {
+    if let Ok(mut text) = timer.single_mut() {
         text.0 = game.0.current_round().map_or_else(
             || "00:00".into(),
             |round| format_duration(round.remaining()),
         );
     }
-    if let Ok(mut node) = queries.p3().single_mut() {
+    if let Ok(mut node) = finish.single_mut() {
         node.display = if game.0.phase() == MatchPhase::Playing {
             Display::Flex
         } else {
             Display::None
         };
     }
-
-    let mut words = if let Some(round) = game.0.current_round() {
-        round
-            .submissions(LOCAL_PLAYER)
-            .iter()
-            .cloned()
-            .map(|submission| (submission, false))
-            .collect::<Vec<_>>()
-    } else {
-        game.0
-            .completed_rounds()
-            .last()
-            .and_then(|round| round.player(LOCAL_PLAYER))
-            .map(|result| {
-                result
-                    .scored()
-                    .iter()
-                    .cloned()
-                    .map(|submission| (submission, false))
-                    .chain(
-                        result
-                            .canceled()
-                            .iter()
-                            .cloned()
-                            .map(|submission| (submission, true)),
-                    )
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let version = RenderedWordList {
-        completed_rounds: game.0.completed_rounds().len(),
-        submissions: words.len(),
-        active: game.0.current_round().is_some(),
-    };
-    if *rendered == version {
-        return;
-    }
-    *rendered = version;
-    let Ok(list) = word_list.single() else {
-        return;
-    };
-    commands.entity(list).despawn_related::<Children>();
-    words.sort_by(|(left, _), (right, _)| {
-        right
-            .word()
-            .chars()
-            .count()
-            .cmp(&left.word().chars().count())
-            .then_with(|| left.word().cmp(right.word()))
-    });
-    commands.entity(list).with_children(|parent| {
-        for (found, canceled) in words {
-            parent
-                .spawn(Node {
-                    width: Val::Percent(100.0),
-                    justify_content: JustifyContent::SpaceBetween,
-                    ..default()
-                })
-                .with_children(|row| {
-                    let word = found.word().to_lowercase();
-                    row.spawn((
-                        Text::new(if canceled {
-                            format!("{word} (duplicate)")
-                        } else {
-                            word
-                        }),
-                        TextFont {
-                            font: fonts.submitted_word.clone().into(),
-                            font_size: FontSize::Px(18.0),
-                            ..default()
-                        },
-                        TextColor(if canceled {
-                            Color::srgb(0.65, 0.6, 0.55)
-                        } else {
-                            Color::WHITE
-                        }),
-                    ));
-                    row.spawn((
-                        Text::new(found.base_score().to_string()),
-                        TextFont {
-                            font_size: FontSize::Px(18.0),
-                            ..default()
-                        },
-                        TextColor(Color::srgb(1.0, 0.82, 0.35)),
-                    ));
-                });
-        }
-    });
 }
 
 fn refresh_review(
@@ -822,8 +545,8 @@ mod tests {
     use word_grid_solver::FoundWord;
 
     use super::{
-        DRAFT_HEIGHT, HudFonts, HudInput, HudPlugin, InputDraft, ReturnToMenuButton,
-        ReviewSolution, WordList, delete_last_input, format_duration, sort_solved_words,
+        HudPlugin, InputDraft, ReturnToMenuButton, ReviewSolution, ScoreSheet, delete_last_input,
+        format_duration, sort_solved_words,
     };
     use crate::{
         board::BoardPlugin,
@@ -855,34 +578,39 @@ mod tests {
     fn assert_keyboard_animates_draft(app: &mut App) {
         let draft = app
             .world_mut()
-            .query_filtered::<Entity, With<HudInput>>()
+            .query_filtered::<Entity, With<ScoreSheet>>()
             .single(app.world())
             .unwrap();
-        // The headless app omits UI layout, so supply the entry's computed size.
-        let mut node = app.world_mut().get_mut::<ComputedNode>(draft).unwrap();
-        let width = 244;
-        node.size = Vec2::new(width as f32, DRAFT_HEIGHT);
-        node.inverse_scale_factor = 1.0;
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
             16,
         )));
 
-        let ink_pixels = |app: &App, rows| {
+        let ink_pixels = |app: &App| {
             let node = app.world().get::<ImageNode>(draft).unwrap();
-            app.world()
+            let image = app
+                .world()
                 .resource::<Assets<Image>>()
                 .get(&node.image)
-                .unwrap()
+                .unwrap();
+            image
                 .data
                 .as_ref()
                 .unwrap()
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .take(width * rows)
-                .filter(|pixel| pixel[3] != 0)
+                .enumerate()
+                .filter(|(i, pixel)| {
+                    let x = i % image.width() as usize;
+                    let y = i / image.width() as usize;
+                    (80..430).contains(&x)
+                        && (92..146).contains(&y)
+                        && pixel[0] < 160
+                        && pixel[3] == 255
+                })
                 .count()
         };
+        let empty_line = ink_pixels(app);
         app.world_mut().write_message(KeyboardInput {
             key_code: KeyCode::KeyA,
             logical_key: Key::Character("A".into()),
@@ -892,16 +620,17 @@ mod tests {
             window: Entity::PLACEHOLDER,
         });
         app.update();
-        let height = DRAFT_HEIGHT as usize;
-        let partial_ink = ink_pixels(app, height);
+        let partial_ink = ink_pixels(app);
         assert!(partial_ink > 0);
         app.update();
-        assert!(ink_pixels(app, height) > partial_ink);
+        assert!(ink_pixels(app) > partial_ink);
         for _ in 0..8 {
             app.update();
         }
-        // EMS Neato's capital A reaches this region, while lowercase a stays below it.
-        assert_eq!(ink_pixels(app, 12), 0);
+        assert_eq!(
+            app.world().get::<ScoreSheet>(draft).unwrap().draft_text(),
+            "a"
+        );
 
         app.world_mut().write_message(KeyboardInput {
             key_code: KeyCode::Backspace,
@@ -912,8 +641,91 @@ mod tests {
             window: Entity::PLACEHOLDER,
         });
         app.update();
-        assert_eq!(ink_pixels(app, height), 0);
+        assert_eq!(ink_pixels(app), empty_line);
         app.insert_resource(TimeUpdateStrategy::Automatic);
+    }
+
+    #[test]
+    fn notebook_and_controls_fit_the_viewport() {
+        use bevy::camera::{ComputedCameraValues, RenderTargetInfo};
+        use bevy::ui::UiGlobalTransform;
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            ImagePlugin::default(),
+            bevy::text::TextPlugin,
+            bevy::ui::UiPlugin,
+        ))
+        .init_asset::<TextureAtlasLayout>()
+        .init_resource::<super::SheetFonts>()
+        .add_systems(Startup, super::setup_hud)
+        .add_systems(Update, super::score_sheet::present);
+        let world = app.world_mut();
+        let camera = world.spawn(Camera2d).id();
+        world.run_schedule(Startup);
+        world
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(200));
+        let notebook = world
+            .query_filtered::<Entity, With<ScoreSheet>>()
+            .single(world)
+            .unwrap();
+        let finish = world
+            .query_filtered::<Entity, With<super::EndRoundButton>>()
+            .single(world)
+            .unwrap();
+        world.get_mut::<Node>(finish).unwrap().display = Display::Flex;
+        for (w, h) in [(1280, 720), (1024, 768), (2560, 1080)] {
+            world.get_mut::<Camera>(camera).unwrap().computed = ComputedCameraValues {
+                target_info: Some(RenderTargetInfo {
+                    physical_size: UVec2::new(w, h),
+                    scale_factor: 1.,
+                }),
+                ..default()
+            };
+            world.run_schedule(PostUpdate);
+            let center = Vec2::new(w as f32, h as f32) * 0.5;
+            let mut timer_query = world
+                .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<super::RoundTimer>>();
+            let (page, pos) = world
+                .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<ScoreSheet>>()
+                .single(world)
+                .unwrap();
+            let (clock, time_pos) = timer_query.single(world).unwrap();
+            let button_pos = world.get::<UiGlobalTransform>(finish).unwrap();
+            let button = world.get::<ComputedNode>(finish).unwrap();
+            assert!((pos.translation.y - center.y).abs() < 1.);
+            assert!(pos.translation.x + page.size().x * 0.5 <= center.x - 0.38 * h as f32);
+            assert!((page.size().y - 0.75 * h as f32).abs() < 1.);
+            let width = page.size().x;
+            let open_x = pos.translation.x;
+            let original_width =
+                (w as f32 * 0.48 - h as f32 * 0.39).clamp(0.19 * h as f32, 0.52 * h as f32);
+            assert!((width - original_width).abs() <= 1.);
+            assert!(clock.size().x > 0. && (time_pos.translation.x - center.x).abs() < 1.);
+            assert!((button_pos.translation.y - time_pos.translation.y).abs() < 1.);
+            assert!(
+                button_pos.translation.x - button.size().x * 0.5 > center.x + clock.size().x * 0.5
+            );
+            for hidden in [true, false] {
+                world.entity_mut(notebook).insert(Interaction::Pressed);
+                world.run_schedule(Update);
+                world.run_schedule(PostUpdate);
+                let x = world
+                    .get::<UiGlobalTransform>(notebook)
+                    .unwrap()
+                    .translation
+                    .x;
+                if hidden {
+                    assert!((21.0..=33.).contains(&(x + width / 2.)));
+                } else {
+                    assert!((x - open_x).abs() < 1.);
+                }
+                world.entity_mut(notebook).insert(Interaction::None);
+                world.run_schedule(Update);
+            }
+        }
     }
 
     #[test]
@@ -922,6 +734,7 @@ mod tests {
         app.add_plugins((
             MinimalPlugins,
             AssetPlugin::default(),
+            ImagePlugin::default(),
             StatesPlugin,
             GizmoPlugin,
         ))
@@ -929,7 +742,6 @@ mod tests {
         .init_resource::<Assets<Mesh>>()
         .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
         .init_resource::<Assets<StandardMaterial>>()
-        .init_resource::<Assets<Image>>()
         .init_resource::<Assets<DictionaryAsset>>()
         .init_resource::<ButtonInput<KeyCode>>()
         .add_message::<KeyboardInput>()
@@ -1060,6 +872,23 @@ mod tests {
                     .unwrap();
                 app.update();
                 app.update();
+                // The UI renderer skips the transparent placeholder by ID, even if
+                // its pixels have been replaced with an otherwise valid page.
+                let page = app
+                    .world_mut()
+                    .query_filtered::<&ImageNode, With<ScoreSheet>>()
+                    .single(app.world())
+                    .unwrap();
+                assert_ne!(page.image, bevy::image::TRANSPARENT_IMAGE_HANDLE);
+                let images = app.world().resource::<Assets<Image>>();
+                assert!(images.get(&page.image).unwrap().width() > 1);
+                assert_eq!(
+                    images
+                        .get(&bevy::image::TRANSPARENT_IMAGE_HANDLE)
+                        .unwrap()
+                        .width(),
+                    1
+                );
                 if label == "Big game" && round_index == 0 {
                     assert_keyboard_animates_draft(&mut app);
                 }
@@ -1095,32 +924,34 @@ mod tests {
                         .len(),
                     expected_count
                 );
-                let submitted_font = app.world().resource::<HudFonts>().submitted_word.clone();
-                if let Ok(rows) = app
+                let sheet = app
                     .world_mut()
-                    .query_filtered::<&Children, With<WordList>>()
+                    .query::<&ScoreSheet>()
                     .single(app.world())
-                {
-                    assert_eq!(rows.len(), expected_count);
-                    for row in rows {
-                        let word = app.world().get::<Children>(*row).unwrap()[0];
-                        let text_font = app.world().get::<TextFont>(word).unwrap();
-                        assert_eq!(text_font.font, FontSource::Handle(submitted_font.clone()));
-                        let label = &app.world().get::<Text>(word).unwrap().0;
-                        assert_eq!(*label, label.to_lowercase());
-                    }
-                } else {
-                    assert_eq!(expected_count, 0);
-                }
-
-                app.world_mut()
-                    .write_message(PlayerIntent::EndRound)
                     .unwrap();
+                let submissions = app
+                    .world()
+                    .resource::<ActiveMatch>()
+                    .0
+                    .current_round()
+                    .unwrap()
+                    .submissions(LOCAL_PLAYER);
+                assert!(sheet.words().eq(submissions.iter().map(|s| s.word())));
+
+                let finish = press_menu_button(&mut app, "Finish");
+                assert_eq!(
+                    app.world().get::<Node>(finish).unwrap().display,
+                    Display::Flex
+                );
                 app.update();
                 app.update();
                 assert_eq!(
                     *app.world().resource::<State<RoundScreen>>().get(),
                     RoundScreen::Review
+                );
+                assert_eq!(
+                    app.world().get::<Node>(finish).unwrap().display,
+                    Display::None
                 );
                 let solution = app.world().resource::<ReviewSolution>();
                 assert_eq!(solution.words.len(), expected_count);
@@ -1179,7 +1010,6 @@ mod tests {
         let mut input = InputDraft {
             path: vec![1, 2],
             typed: "cat".into(),
-            ..Default::default()
         };
 
         delete_last_input(&mut input);

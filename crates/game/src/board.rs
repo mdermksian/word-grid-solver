@@ -464,12 +464,7 @@ fn select_die(
     let Ok(cell) = cells.get(event.entity) else {
         return;
     };
-    if game.0.phase() != MatchPhase::Playing {
-        input.feedback = "Wait for the dice to settle.".into();
-        return;
-    }
-    if input.path.contains(&cell.0) {
-        input.feedback = "A die cannot be reused.".into();
+    if game.0.phase() != MatchPhase::Playing || input.path.contains(&cell.0) {
         return;
     }
     let grid = game
@@ -481,17 +476,10 @@ fn select_die(
     if let Some(&last) = input.path.last()
         && !grid.neighbors(last).contains(&cell.0)
     {
-        input.feedback = "Choose an adjacent die.".into();
         return;
     }
     input.path.push(cell.0);
     input.typed.clear();
-    input.feedback = format!(
-        "Selected {}",
-        grid.word_for_path(&input.path)
-            .expect("selected paths are validated before insertion")
-            .to_uppercase()
-    );
 }
 
 fn consume_highlight_requests(

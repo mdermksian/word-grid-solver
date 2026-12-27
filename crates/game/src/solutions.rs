@@ -25,10 +25,7 @@ pub(crate) struct SolutionsPlugin;
 impl Plugin for SolutionsPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Update, search_solutions.in_set(GameSet::Input))
-            .add_systems(
-                Update,
-                scroll_list::<SolutionList>.in_set(GameSet::Presentation),
-            );
+            .add_systems(Update, scroll_list.in_set(GameSet::Presentation));
     }
 }
 
@@ -103,9 +100,10 @@ fn search_solutions(
     }
 }
 
-pub(crate) fn scroll_list<T: Component>(
+fn scroll_list(
     mut wheel: MessageReader<MouseWheel>,
-    mut lists: Query<(&mut ScrollPosition, &ComputedNode), With<T>>,
+    mut lists: Query<(&mut ScrollPosition, &ComputedNode), With<SolutionList>>,
+    sheet: Query<&bevy::ui::RelativeCursorPosition, With<crate::score_sheet::ScoreSheet>>,
 ) {
     let delta = wheel
         .read()
@@ -118,7 +116,7 @@ pub(crate) fn scroll_list<T: Component>(
                 }
         })
         .sum::<f32>();
-    if delta == 0.0 {
+    if delta == 0.0 || sheet.iter().any(|cursor| cursor.cursor_over()) {
         return;
     }
     for (mut scroll, computed) in &mut lists {

@@ -3,7 +3,9 @@
 
 use bevy::prelude::*;
 use rand::SeedableRng;
-use word_grid_game_core::{GameRules, Match, MatchPhase, PlayerId, RoundResult, Submission};
+use word_grid_game_core::{
+    GameRules, Match, MatchPhase, PlayerId, RoundResult, Submission, SubmissionError,
+};
 
 use crate::content::{ContentCatalog, DictionaryAsset};
 use crate::flow::RoundScreen;
@@ -42,6 +44,12 @@ pub enum MatchNotice {
     MatchExited,
 }
 
+#[derive(Message)]
+pub(crate) struct RejectedWord {
+    pub word: String,
+    pub error: SubmissionError,
+}
+
 #[derive(Resource, Debug)]
 pub(crate) struct ActiveMatch(pub Match);
 
@@ -56,6 +64,7 @@ impl Plugin for MatchPlugin {
         app.insert_resource(GameRng(rand::rngs::SmallRng::from_rng(&mut platform_rng)))
             .add_message::<PlayerIntent>()
             .add_message::<MatchNotice>()
+            .add_message::<RejectedWord>()
             .add_systems(
                 Update,
                 (
@@ -68,15 +77,25 @@ impl Plugin for MatchPlugin {
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+struct MatchOutput<'w> {
+    notices: MessageWriter<'w, MatchNotice>,
+    rejected: MessageWriter<'w, RejectedWord>,
+}
+
 fn apply_player_intents(
     mut intents: MessageReader<PlayerIntent>,
-    mut notices: MessageWriter<MatchNotice>,
+    output: MatchOutput,
     mut game: Option<ResMut<ActiveMatch>>,
     mut rng: ResMut<GameRng>,
     mut commands: Commands,
     catalog: Res<ContentCatalog>,
     dictionaries: Res<Assets<DictionaryAsset>>,
 ) {
+    let MatchOutput {
+        mut notices,
+        mut rejected,
+    } = output;
     let mut match_exists = game.is_some();
     for intent in intents.read() {
         match intent {
@@ -121,7 +140,14 @@ fn apply_player_intents(
                 publish_submission(
                     game.0
                         .submit_path(LOCAL_PLAYER, path.clone(), &dictionary.0),
+                    || {
+                        game.0
+                            .current_round()
+                            .and_then(|round| round.board().grid().word_for_path(path).ok())
+                            .unwrap_or_default()
+                    },
                     &mut notices,
+                    &mut rejected,
                 );
             }
             PlayerIntent::SubmitText(word) => {
@@ -136,7 +162,9 @@ fn apply_player_intents(
                 };
                 publish_submission(
                     game.0.submit_text(LOCAL_PLAYER, word, &dictionary.0),
+                    || word.trim().to_lowercase(),
                     &mut notices,
+                    &mut rejected,
                 );
             }
             PlayerIntent::EndRound => {
@@ -184,8 +212,10 @@ fn apply_player_intents(
 }
 
 fn publish_submission(
-    result: Result<Submission, word_grid_game_core::SubmissionError>,
+    result: Result<Submission, SubmissionError>,
+    word: impl FnOnce() -> String,
     notices: &mut MessageWriter<MatchNotice>,
+    rejected: &mut MessageWriter<RejectedWord>,
 ) {
     match result {
         Ok(submission) => {
@@ -193,6 +223,10 @@ fn publish_submission(
         }
         Err(error) => {
             notices.write(MatchNotice::SubmissionRejected(error.to_string()));
+            rejected.write(RejectedWord {
+                word: word(),
+                error,
+            });
         }
     }
 }
@@ -230,7 +264,8 @@ mod tests {
     };
 
     use super::{
-        ActiveMatch, GameRng, MatchNotice, PlayerIntent, advance_round_clock, apply_player_intents,
+        ActiveMatch, GameRng, MatchNotice, PlayerIntent, RejectedWord, advance_round_clock,
+        apply_player_intents,
     };
     use crate::content::{ContentCatalog, DictionaryAsset};
 
@@ -263,6 +298,7 @@ mod tests {
         let mut app = App::new();
         app.add_message::<PlayerIntent>()
             .add_message::<MatchNotice>()
+            .add_message::<RejectedWord>()
             .insert_resource(dictionaries)
             .insert_resource(ContentCatalog {
                 rules,
@@ -327,6 +363,7 @@ mod tests {
         let mut app = App::new();
         app.add_message::<PlayerIntent>()
             .add_message::<MatchNotice>()
+            .add_message::<RejectedWord>()
             .insert_resource(Time::<()>::default())
             .insert_resource(dictionaries)
             .insert_resource(ContentCatalog {
