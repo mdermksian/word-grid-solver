@@ -97,22 +97,25 @@ fn wait_for_content(
     let Some(catalog) = catalog else {
         return;
     };
-    let dictionary_failed = asset_server.load_state(catalog.dictionary.id()).is_failed()
-        || asset_server
-            .recursive_dependency_load_state(catalog.dictionary.id())
-            .is_failed();
-    let cube_failed = asset_server.load_state(catalog.cube_scene.id()).is_failed()
-        || asset_server
-            .recursive_dependency_load_state(catalog.cube_scene.id())
-            .is_failed();
-    if dictionary_failed || cube_failed {
+    let assets = [
+        catalog.dictionary.id().untyped(),
+        catalog.cube_scene.id().untyped(),
+        catalog.table.color.id().untyped(),
+        catalog.table.normal.id().untyped(),
+        catalog.table.roughness.id().untyped(),
+    ];
+    if assets.iter().any(|&id| {
+        asset_server.load_state(id).is_failed()
+            || asset_server.recursive_dependency_load_state(id).is_failed()
+    }) {
         if let Ok(mut text) = status.single_mut() {
             text.0 = "COULD NOT LOAD GAME ASSETS\nCheck the assets directory and restart.".into();
         }
         return;
     }
-    if asset_server.is_loaded_with_dependencies(catalog.dictionary.id())
-        && asset_server.is_loaded_with_dependencies(catalog.cube_scene.id())
+    if assets
+        .into_iter()
+        .all(|id| asset_server.is_loaded_with_dependencies(id))
     {
         next_screen.set(Screen::Menu);
     }

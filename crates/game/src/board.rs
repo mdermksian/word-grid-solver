@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use ab_glyph::{Font, FontArc, GlyphId, PxScale, ScaleFont, point};
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
+use bevy::math::Affine2;
 use bevy::picking::prelude::*;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -16,6 +17,8 @@ use crate::flow::{RoundScreen, Screen};
 use crate::hud::InputDraft;
 use crate::match_plugin::{ActiveMatch, GameSet, MatchNotice, PlayerIntent};
 
+const TABLE_SIZE: f32 = 100.0;
+const WOOD_TILE_WIDTH: f32 = 10.0; // World units per tile, with a 2:1 texture aspect ratio.
 const DIE_SIZE: f32 = 1.0;
 const DIE_SPACING: f32 = 1.25;
 const FACE_OFFSET: f32 = DIE_SIZE / 2.0 + 0.003;
@@ -100,6 +103,7 @@ impl Plugin for BoardPlugin {
 fn setup_environment(
     mut commands: Commands,
     game: Res<ActiveMatch>,
+    catalog: Res<ContentCatalog>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -109,13 +113,26 @@ fn setup_environment(
         affects_lightmapped_meshes: true,
     });
 
+    let mut table = Plane3d::default()
+        .mesh()
+        .size(TABLE_SIZE, TABLE_SIZE)
+        .build();
+    table
+        .generate_tangents()
+        .expect("table needs tangents for normal mapping");
+
+    let repeats = TABLE_SIZE / WOOD_TILE_WIDTH;
     let table_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.31, 0.14, 0.06),
-        perceptual_roughness: 0.78,
+        base_color_texture: Some(catalog.table.color.clone()),
+        normal_map_texture: Some(catalog.table.normal.clone()),
+        metallic_roughness_texture: Some(catalog.table.roughness.clone()),
+        metallic: 0.0,
+        perceptual_roughness: 1.0,
+        uv_transform: Affine2::from_scale(Vec2::new(repeats, 2.0 * repeats)),
         ..default()
     });
     commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(100.0, 100.0))),
+        Mesh3d(meshes.add(table)),
         MeshMaterial3d(table_material),
         DespawnOnExit(Screen::Match),
     ));

@@ -466,6 +466,7 @@ mod tests {
                 rules,
                 dictionary: Handle::default(),
                 cube_scene: Handle::default(),
+                table: default(),
             })
             .add_message::<PlayerIntent>()
             .add_message::<MouseWheel>()

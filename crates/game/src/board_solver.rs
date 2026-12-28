@@ -648,6 +648,7 @@ mod tests {
                 rules: GameRules::normal(CubeSet::standard_new()).unwrap(),
                 dictionary,
                 cube_scene: Handle::default(),
+                table: default(),
             })
             .init_resource::<ButtonInput<KeyCode>>()
             .add_message::<KeyboardInput>()
