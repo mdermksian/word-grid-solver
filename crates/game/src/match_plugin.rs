@@ -304,6 +304,8 @@ mod tests {
                 rules,
                 dictionary,
                 cube_scene: Handle::default(),
+                table: default(),
+                environment: default(),
             })
             .insert_resource(ActiveMatch(game))
             .insert_resource(GameRng(rand::rngs::SmallRng::seed_from_u64(9)))
@@ -370,6 +372,8 @@ mod tests {
                 rules,
                 dictionary,
                 cube_scene: Handle::default(),
+                table: default(),
+                environment: default(),
             })
             .insert_resource(GameRng(rand::rngs::SmallRng::seed_from_u64(22)))
             .add_systems(Update, (apply_player_intents, advance_round_clock).chain());

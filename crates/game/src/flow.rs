@@ -40,6 +40,8 @@ pub(crate) struct MenuNavigationButton(pub Screen);
 #[derive(Component)]
 struct LoadingStatus;
 
+pub(crate) const MENU_OVERLAY: Color = Color::srgba(0.06, 0.025, 0.01, 0.55);
+
 pub struct FlowPlugin;
 
 impl Plugin for FlowPlugin {
@@ -97,22 +99,27 @@ fn wait_for_content(
     let Some(catalog) = catalog else {
         return;
     };
-    let dictionary_failed = asset_server.load_state(catalog.dictionary.id()).is_failed()
-        || asset_server
-            .recursive_dependency_load_state(catalog.dictionary.id())
-            .is_failed();
-    let cube_failed = asset_server.load_state(catalog.cube_scene.id()).is_failed()
-        || asset_server
-            .recursive_dependency_load_state(catalog.cube_scene.id())
-            .is_failed();
-    if dictionary_failed || cube_failed {
+    let assets = [
+        catalog.dictionary.id().untyped(),
+        catalog.cube_scene.id().untyped(),
+        catalog.table.color.id().untyped(),
+        catalog.table.normal.id().untyped(),
+        catalog.table.roughness.id().untyped(),
+        catalog.environment.diffuse_map.id().untyped(),
+        catalog.environment.specular_map.id().untyped(),
+    ];
+    if assets.iter().any(|&id| {
+        asset_server.load_state(id).is_failed()
+            || asset_server.recursive_dependency_load_state(id).is_failed()
+    }) {
         if let Ok(mut text) = status.single_mut() {
             text.0 = "COULD NOT LOAD GAME ASSETS\nCheck the assets directory and restart.".into();
         }
         return;
     }
-    if asset_server.is_loaded_with_dependencies(catalog.dictionary.id())
-        && asset_server.is_loaded_with_dependencies(catalog.cube_scene.id())
+    if assets
+        .into_iter()
+        .all(|id| asset_server.is_loaded_with_dependencies(id))
     {
         next_screen.set(Screen::Menu);
     }
@@ -129,7 +136,7 @@ fn menu_root(screen: Screen) -> impl Bundle {
             row_gap: Val::Px(24.0),
             ..default()
         },
-        BackgroundColor(Color::srgb(0.12, 0.055, 0.025)),
+        BackgroundColor(MENU_OVERLAY),
         DespawnOnExit(screen),
     )
 }
@@ -161,7 +168,6 @@ fn button_label(label: &str) -> impl Bundle {
 }
 
 fn setup_menu_screen(mut commands: Commands) {
-    commands.spawn((Camera2d, DespawnOnExit(Screen::Menu)));
     commands
         .spawn(menu_root(Screen::Menu))
         .with_children(|parent| {

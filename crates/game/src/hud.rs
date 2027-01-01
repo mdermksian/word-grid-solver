@@ -728,6 +728,22 @@ mod tests {
         }
     }
 
+    fn assert_board_camera(app: &mut App, blurred: bool) -> Entity {
+        use bevy::post_process::dof::DepthOfField;
+
+        let world = app.world_mut();
+        let (camera, has_blur) = world
+            .query_filtered::<(Entity, Has<DepthOfField>), With<Camera>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(has_blur, blurred);
+        assert!(world.get::<EnvironmentMapLight>(camera).is_some());
+        if blurred {
+            assert_eq!(world.query::<&WorldAssetRoot>().iter(world).count(), 16);
+        }
+        camera
+    }
+
     #[test]
     fn both_menu_presets_support_rounds_review_and_return_to_menu() {
         let mut app = App::new();
@@ -750,6 +766,8 @@ mod tests {
             rules: GameRules::normal(CubeSet::standard_new()).unwrap(),
             dictionary: Handle::default(),
             cube_scene: Handle::default(),
+            table: default(),
+            environment: default(),
         })
         .configure_sets(
             Update,
@@ -758,6 +776,7 @@ mod tests {
         .add_plugins((FlowPlugin, MatchPlugin, BoardPlugin, HudPlugin));
 
         app.update();
+        let preview = assert_board_camera(&mut app, true);
         assert_eq!(
             app.world_mut()
                 .query_filtered::<Entity, With<Button>>()
@@ -772,6 +791,7 @@ mod tests {
             *app.world().resource::<State<Screen>>().get(),
             Screen::SolveBoard
         );
+        assert_eq!(assert_board_camera(&mut app, true), preview);
         assert!(!app.world().contains_resource::<ActiveMatch>());
         assert!(app.should_exit().is_none());
         press_menu_button(&mut app, "BACK TO MAIN MENU");
@@ -786,6 +806,7 @@ mod tests {
             *app.world().resource::<State<Screen>>().get(),
             Screen::GameSetup
         );
+        assert_eq!(assert_board_camera(&mut app, true), preview);
         assert!(!app.world().contains_resource::<ActiveMatch>());
         let custom = press_menu_button(&mut app, "Custom game");
         assert!(
@@ -848,6 +869,7 @@ mod tests {
             app.update();
             app.update();
 
+            assert_board_camera(&mut app, false);
             for round_index in 0..2 {
                 let game = &app.world().resource::<ActiveMatch>().0;
                 assert_eq!(game.rules(), &rules);
@@ -996,6 +1018,7 @@ mod tests {
             app.update();
             assert_eq!(*app.world().resource::<State<Screen>>().get(), Screen::Menu);
             assert!(!app.world().contains_resource::<State<RoundScreen>>());
+            assert_board_camera(&mut app, true);
             app.update();
         }
 

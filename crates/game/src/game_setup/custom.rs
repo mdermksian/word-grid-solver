@@ -563,6 +563,8 @@ mod tests {
                 rules: GameRules::normal(CubeSet::standard_new()).unwrap(),
                 dictionary: Handle::default(),
                 cube_scene: Handle::default(),
+                table: default(),
+                environment: default(),
             })
             .configure_sets(
                 Update,
