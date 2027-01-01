@@ -40,6 +40,8 @@ pub(crate) struct MenuNavigationButton(pub Screen);
 #[derive(Component)]
 struct LoadingStatus;
 
+pub(crate) const MENU_OVERLAY: Color = Color::srgba(0.06, 0.025, 0.01, 0.55);
+
 pub struct FlowPlugin;
 
 impl Plugin for FlowPlugin {
@@ -103,6 +105,8 @@ fn wait_for_content(
         catalog.table.color.id().untyped(),
         catalog.table.normal.id().untyped(),
         catalog.table.roughness.id().untyped(),
+        catalog.environment.diffuse_map.id().untyped(),
+        catalog.environment.specular_map.id().untyped(),
     ];
     if assets.iter().any(|&id| {
         asset_server.load_state(id).is_failed()
@@ -132,7 +136,7 @@ fn menu_root(screen: Screen) -> impl Bundle {
             row_gap: Val::Px(24.0),
             ..default()
         },
-        BackgroundColor(Color::srgb(0.12, 0.055, 0.025)),
+        BackgroundColor(MENU_OVERLAY),
         DespawnOnExit(screen),
     )
 }
@@ -164,7 +168,6 @@ fn button_label(label: &str) -> impl Bundle {
 }
 
 fn setup_menu_screen(mut commands: Commands) {
-    commands.spawn((Camera2d, DespawnOnExit(Screen::Menu)));
     commands
         .spawn(menu_root(Screen::Menu))
         .with_children(|parent| {

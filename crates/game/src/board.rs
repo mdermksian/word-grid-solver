@@ -8,9 +8,11 @@ use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
 use bevy::math::Affine2;
 use bevy::picking::prelude::*;
+use bevy::post_process::dof::{DepthOfField, DepthOfFieldMode};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use word_grid_game_core::{CubeSet, MatchPhase};
+use rand::seq::IndexedRandom;
+use word_grid_game_core::{BoardRoll, CubeSet, GameRules, MatchPhase};
 
 use crate::content::ContentCatalog;
 use crate::flow::{RoundScreen, Screen};
@@ -18,7 +20,7 @@ use crate::hud::InputDraft;
 use crate::match_plugin::{ActiveMatch, GameSet, MatchNotice, PlayerIntent};
 
 const TABLE_SIZE: f32 = 100.0;
-const WOOD_TILE_WIDTH: f32 = 10.0; // World units per tile, with a 2:1 texture aspect ratio.
+const WOOD_TILE_SIZE: f32 = 10.0; // World units per side of a square wood tile.
 const DIE_SIZE: f32 = 1.0;
 const DIE_SPACING: f32 = 1.25;
 const FACE_OFFSET: f32 = DIE_SIZE / 2.0 + 0.003;
@@ -57,12 +59,34 @@ struct BoardAssets<'w> {
     images: ResMut<'w, Assets<Image>>,
 }
 
+const HIGHLIGHT_WIDTH_PX: f32 = 5.0;
+const HIGHLIGHT_OPACITY: f32 = 0.75;
+// One cell is the distance between adjacent die centers. Diagonals take longer.
+const HIGHLIGHT_CELLS_PER_SECOND: f32 = 10.0;
+const HIGHLIGHT_HOLD_SECONDS: f32 = 0.8;
+const HIGHLIGHT_PALETTE: [Color; 10] = [
+    Color::srgb_u8(0, 180, 196),  // Teal
+    Color::srgb_u8(239, 68, 68),  // Red
+    Color::srgb_u8(37, 99, 235),  // Blue
+    Color::srgb_u8(245, 125, 22), // Orange
+    Color::srgb_u8(147, 51, 234), // Purple
+    Color::srgb_u8(5, 150, 105),  // Emerald
+    Color::srgb_u8(236, 72, 153), // Pink
+    Color::srgb_u8(234, 179, 8),  // Gold
+    Color::srgb_u8(79, 70, 229),  // Indigo
+    Color::srgb_u8(101, 163, 13), // Lime
+];
+
+#[derive(Default, Reflect, GizmoConfigGroup)]
+struct WordPathGizmos;
+
 #[derive(Resource, Default)]
-struct HighlightState(Option<WordHighlight>);
+struct HighlightState(Vec<WordHighlight>);
 
 struct WordHighlight {
     path: Vec<usize>,
-    timer: Timer,
+    color: Color,
+    elapsed: f32,
 }
 
 #[derive(Debug, Clone, Message)]
@@ -70,48 +94,115 @@ pub(crate) struct BoardHighlightRequest {
     pub path: Vec<usize>,
 }
 
+// Keep a single preview alive across menu navigation.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct MenuBackdrop;
+
+impl ComputedStates for MenuBackdrop {
+    type SourceStates = Screen;
+    const ALLOW_SAME_STATE_TRANSITIONS: bool = false;
+
+    fn compute(screen: Screen) -> Option<Self> {
+        match screen {
+            Screen::Menu | Screen::GameSetup | Screen::SolveBoard => Some(Self),
+            Screen::Loading | Screen::Match => None,
+        }
+    }
+}
+
 pub struct BoardPlugin;
 
 impl Plugin for BoardPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<HighlightState>()
-            .init_resource::<RollAnimationState>()
-            .add_message::<BoardHighlightRequest>()
-            .add_systems(OnEnter(Screen::Match), setup_environment)
-            .add_systems(
-                OnEnter(RoundScreen::Rolling),
-                (clear_board, spawn_board).chain(),
-            )
-            .add_systems(
-                Update,
-                animate_roll
-                    .in_set(GameSet::Presentation)
-                    .run_if(in_state(RoundScreen::Rolling)),
-            )
-            .add_systems(
-                Update,
-                (consume_highlight_requests, tick_highlight, draw_highlight)
-                    .chain()
-                    .in_set(GameSet::Presentation)
-                    .run_if(in_state(Screen::Match))
-                    // Leaving removes the match before the next state transition.
-                    .run_if(resource_exists::<ActiveMatch>),
-            );
+        app.insert_gizmo_config(
+            WordPathGizmos,
+            GizmoConfig {
+                line: GizmoLineConfig {
+                    width: HIGHLIGHT_WIDTH_PX,
+                    joints: GizmoLineJoint::Round(8),
+                    ..default()
+                },
+                ..default()
+            },
+        )
+        .init_resource::<HighlightState>()
+        .init_resource::<RollAnimationState>()
+        .add_message::<BoardHighlightRequest>()
+        .add_computed_state::<MenuBackdrop>()
+        .add_systems(OnEnter(MenuBackdrop), setup_backdrop)
+        .add_systems(OnEnter(Screen::Match), setup_environment)
+        .add_systems(
+            OnEnter(RoundScreen::Rolling),
+            (clear_board, spawn_board).chain(),
+        )
+        .add_systems(
+            Update,
+            animate_roll
+                .in_set(GameSet::Presentation)
+                .run_if(in_state(RoundScreen::Rolling)),
+        )
+        .add_systems(
+            Update,
+            (consume_highlight_requests, animate_highlights)
+                .chain()
+                .in_set(GameSet::Presentation)
+                .run_if(in_state(Screen::Match))
+                // Leaving removes the match before the next state transition.
+                .run_if(resource_exists::<ActiveMatch>),
+        );
     }
+}
+
+fn setup_backdrop(mut commands: Commands, catalog: Res<ContentCatalog>, mut assets: BoardAssets) {
+    let camera = spawn_environment(
+        &mut commands,
+        &catalog,
+        &mut assets,
+        catalog.rules.grid_size(),
+        DespawnOnExit(MenuBackdrop),
+    );
+    // Focus well in front of the dice so the entire scene blurs before UI rendering.
+    commands.entity(camera).insert(DepthOfField {
+        mode: DepthOfFieldMode::Gaussian,
+        focal_distance: 0.4,
+        aperture_f_stops: 1.0,
+        max_circle_of_confusion_diameter: 80.0,
+        ..default()
+    });
+    let roll = BoardRoll::roll(&catalog.rules, &mut rand::rng());
+    spawn_dice(
+        &mut commands,
+        &catalog,
+        &mut assets,
+        &catalog.rules,
+        &roll,
+        DiceMode::Preview,
+    );
 }
 
 fn setup_environment(
     mut commands: Commands,
     game: Res<ActiveMatch>,
     catalog: Res<ContentCatalog>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut assets: BoardAssets,
 ) {
-    commands.insert_resource(GlobalAmbientLight {
-        color: Color::srgb(1.0, 0.93, 0.82),
-        brightness: 300.0,
-        affects_lightmapped_meshes: true,
-    });
+    spawn_environment(
+        &mut commands,
+        &catalog,
+        &mut assets,
+        game.0.rules().grid_size(),
+        DespawnOnExit(Screen::Match),
+    );
+}
+
+fn spawn_environment(
+    commands: &mut Commands,
+    catalog: &ContentCatalog,
+    assets: &mut BoardAssets,
+    grid_size: usize,
+    scope: impl Component + Clone,
+) -> Entity {
+    commands.insert_resource(GlobalAmbientLight::NONE);
 
     let mut table = Plane3d::default()
         .mesh()
@@ -121,40 +212,43 @@ fn setup_environment(
         .generate_tangents()
         .expect("table needs tangents for normal mapping");
 
-    let repeats = TABLE_SIZE / WOOD_TILE_WIDTH;
-    let table_material = materials.add(StandardMaterial {
+    let repeats = TABLE_SIZE / WOOD_TILE_SIZE;
+    let table_material = assets.materials.add(StandardMaterial {
         base_color_texture: Some(catalog.table.color.clone()),
         normal_map_texture: Some(catalog.table.normal.clone()),
         metallic_roughness_texture: Some(catalog.table.roughness.clone()),
         metallic: 0.0,
         perceptual_roughness: 1.0,
-        uv_transform: Affine2::from_scale(Vec2::new(repeats, 2.0 * repeats)),
+        uv_transform: Affine2::from_scale(Vec2::splat(repeats)),
         ..default()
     });
     commands.spawn((
-        Mesh3d(meshes.add(table)),
+        Mesh3d(assets.meshes.add(table)),
         MeshMaterial3d(table_material),
-        DespawnOnExit(Screen::Match),
+        scope.clone(),
     ));
 
     commands.spawn((
         DirectionalLight {
             color: Color::srgb(1.0, 0.9, 0.75),
-            illuminance: 4_500.0,
+            illuminance: 500.0,
             shadow_maps_enabled: true,
             ..default()
         },
         Transform::from_xyz(-3.0, 8.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
-        DespawnOnExit(Screen::Match),
+        scope.clone(),
     ));
 
-    let grid_size = game.0.rules().grid_size();
     let camera_height = (grid_size as f32 * 2.125).max(8.5);
-    commands.spawn((
-        Camera3d::default(),
-        Transform::from_xyz(4.0, camera_height, 0.0).looking_at(Vec3::new(0.0, 0.3, 0.0), Vec3::Y),
-        DespawnOnExit(Screen::Match),
-    ));
+    commands
+        .spawn((
+            Camera3d::default(),
+            catalog.environment.clone(),
+            Transform::from_xyz(4.0, camera_height, 0.0)
+                .looking_at(Vec3::new(0.0, 0.3, 0.0), Vec3::Y),
+            scope,
+        ))
+        .id()
 }
 
 fn clear_board(mut commands: Commands, dice: Query<Entity, With<BoardDie>>) {
@@ -173,21 +267,44 @@ fn spawn_board(
 ) {
     roll_state.active = true;
     roll_state.notified = false;
-    highlight.0 = None;
+    highlight.0.clear();
 
-    let label_mesh = assets
-        .meshes
-        .add(Rectangle::new(LABEL_FACE_SIZE, LABEL_FACE_SIZE));
-    let cube_set = game.0.rules().cube_set();
-    let label_materials = label_materials(cube_set, &mut assets.images, &mut assets.materials);
-
-    let grid_size = game.0.rules().grid_size();
-    let positions = grid_positions(grid_size);
     let board = game
         .0
         .current_round()
         .expect("the initial match has an active round")
         .board();
+    spawn_dice(
+        &mut commands,
+        &catalog,
+        &mut assets,
+        game.0.rules(),
+        board,
+        DiceMode::Rolling,
+    );
+}
+
+enum DiceMode {
+    Preview,
+    Rolling,
+}
+
+fn spawn_dice(
+    commands: &mut Commands,
+    catalog: &ContentCatalog,
+    assets: &mut BoardAssets,
+    rules: &GameRules,
+    board: &BoardRoll,
+    mode: DiceMode,
+) {
+    let label_mesh = assets
+        .meshes
+        .add(Rectangle::new(LABEL_FACE_SIZE, LABEL_FACE_SIZE));
+    let cube_set = rules.cube_set();
+    let label_materials = label_materials(cube_set, &mut assets.images, &mut assets.materials);
+
+    let grid_size = rules.grid_size();
+    let positions = grid_positions(grid_size);
     for (position_index, rolled) in board.cubes().iter().enumerate() {
         let cube = &cube_set.cubes()[rolled.cube_index()];
         let physical_faces = cube.faces().len() == face_layouts().len();
@@ -198,33 +315,46 @@ fn spawn_board(
         };
         let displayed_labels = displayed_labels(cube.faces(), rolled.face_index());
         let target = positions[position_index] + Vec3::Y * (DIE_SIZE / 2.0);
-        let column_offset = position_index % grid_size;
-        let start = target
-            + Vec3::new(
-                (column_offset as f32 - (grid_size - 1) as f32 / 2.0) * 0.35,
-                3.8 + (position_index % 3) as f32 * 0.35,
-                (position_index / grid_size) as f32 * 0.22 - 0.4,
-            );
         let mut die = commands.spawn((
             Name::new(format!("Die {}", position_index + 1)),
-            BoardDie,
-            DieCell(position_index),
-            Pickable::default(),
             WorldAssetRoot(catalog.cube_scene.clone()),
-            Transform::from_translation(start),
-            RollingDie {
-                start,
-                target,
-                target_rotation: rotation,
-                elapsed: 0.0,
-                delay: (position_index % grid_size) as f32 * 0.055,
-                duration: 1.15 + (position_index % 3) as f32 * 0.08,
-                turns: 2.0 + (position_index % 4) as f32 * 0.5,
-            },
-            DespawnOnExit(Screen::Match),
         ));
+        match mode {
+            DiceMode::Preview => {
+                die.insert((
+                    Transform::from_translation(target).with_rotation(rotation),
+                    Pickable::IGNORE,
+                    DespawnOnExit(MenuBackdrop),
+                ));
+            }
+            DiceMode::Rolling => {
+                let column_offset = position_index % grid_size;
+                let start = target
+                    + Vec3::new(
+                        (column_offset as f32 - (grid_size - 1) as f32 / 2.0) * 0.35,
+                        3.8 + (position_index % 3) as f32 * 0.35,
+                        (position_index / grid_size) as f32 * 0.22 - 0.4,
+                    );
+                die.insert((
+                    BoardDie,
+                    DieCell(position_index),
+                    Pickable::default(),
+                    Transform::from_translation(start),
+                    RollingDie {
+                        start,
+                        target,
+                        target_rotation: rotation,
+                        elapsed: 0.0,
+                        delay: (position_index % grid_size) as f32 * 0.055,
+                        duration: 1.15 + (position_index % 3) as f32 * 0.08,
+                        turns: 2.0 + (position_index % 4) as f32 * 0.5,
+                    },
+                    DespawnOnExit(Screen::Match),
+                ));
 
-        die.observe(select_die);
+                die.observe(select_die);
+            }
+        }
         die.with_children(|parent| {
             for (face, label) in face_layouts().into_iter().zip(displayed_labels) {
                 parent.spawn((
@@ -515,40 +645,85 @@ fn consume_highlight_requests(
 }
 
 fn highlight_path(highlight: &mut HighlightState, path: &[usize]) {
-    highlight.0 = Some(WordHighlight {
+    let color = HIGHLIGHT_PALETTE.choose(&mut rand::rng()).unwrap();
+    highlight.0.push(WordHighlight {
         path: path.to_vec(),
-        timer: Timer::from_seconds(3.0, TimerMode::Once),
+        color: color.with_alpha(HIGHLIGHT_OPACITY),
+        elapsed: 0.0,
     });
 }
 
-fn tick_highlight(time: Res<Time>, mut highlight: ResMut<HighlightState>) {
-    let Some(active) = highlight.0.as_mut() else {
+fn animate_highlights(
+    time: Res<Time>,
+    game: Res<ActiveMatch>,
+    mut highlights: ResMut<HighlightState>,
+    mut gizmos: Gizmos<WordPathGizmos>,
+    mut points: Local<Vec<Vec3>>,
+) {
+    if highlights.0.is_empty() {
         return;
-    };
-    active.timer.tick(time.delta());
-    if active.timer.is_finished() {
-        highlight.0 = None;
     }
+    let positions = grid_positions(game.0.rules().grid_size());
+    let offset = Vec3::Y * (DIE_SIZE + 0.04);
+    highlights.0.retain_mut(|active| {
+        active.elapsed += time.delta_secs();
+        if !active.trace(&positions, &mut points) {
+            return false;
+        }
+        if points.len() >= 2 {
+            gizmos.linestrip(points.iter().map(|point| *point + offset), active.color);
+        }
+        true
+    });
 }
 
-fn draw_highlight(game: Res<ActiveMatch>, highlight: Res<HighlightState>, mut gizmos: Gizmos) {
-    let Some(active) = &highlight.0 else {
-        return;
-    };
-    let positions = grid_positions(game.0.rules().grid_size());
-    for pair in active.path.windows(2) {
-        let start = positions[pair[0]] + Vec3::Y * (DIE_SIZE + 0.04);
-        let end = positions[pair[1]] + Vec3::Y * (DIE_SIZE + 0.04);
-        gizmos.line(start, end, Color::srgb(0.9, 0.05, 0.05));
+impl WordHighlight {
+    // Clip the polyline between two moving endpoints. The tail follows the
+    // head along the same route after the full ribbon has been held.
+    fn trace(&self, positions: &[Vec3], points: &mut Vec<Vec3>) -> bool {
+        points.clear();
+        let segments = self
+            .path
+            .windows(2)
+            .map(|pair| (positions[pair[0]], positions[pair[1]]));
+        let length: f32 = segments.clone().map(|(a, b)| a.distance(b)).sum();
+        let speed = HIGHLIGHT_CELLS_PER_SECOND * DIE_SPACING;
+        let head = (self.elapsed * speed).min(length);
+        let tail = ((self.elapsed - HIGHLIGHT_HOLD_SECONDS) * speed - length).max(0.0);
+        if tail >= length {
+            return false;
+        }
+
+        let mut distance = 0.0;
+        for (a, b) in segments {
+            let span = a.distance(b);
+            let end = distance + span;
+            if end > tail && span > 0.0 {
+                if points.is_empty() {
+                    points.push(a.lerp(b, (tail - distance) / span));
+                }
+                if head < end {
+                    points.push(a.lerp(b, (head - distance) / span));
+                    break;
+                }
+                points.push(b);
+                if head == end {
+                    break;
+                }
+            }
+            distance = end;
+        }
+        true
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        BoardHighlightRequest, HighlightState, LABEL_IMAGE_SIZE, consume_highlight_requests,
-        cube_orientations, displayed_labels, face_layouts, grid_positions, label_image,
-        orientation_for_top_face,
+        BoardHighlightRequest, DIE_SPACING, HIGHLIGHT_CELLS_PER_SECOND, HIGHLIGHT_HOLD_SECONDS,
+        HIGHLIGHT_OPACITY, HIGHLIGHT_PALETTE, HighlightState, LABEL_IMAGE_SIZE,
+        consume_highlight_requests, cube_orientations, displayed_labels, face_layouts,
+        grid_positions, highlight_path, label_image, orientation_for_top_face,
     };
     use bevy::prelude::*;
 
@@ -623,6 +798,35 @@ mod tests {
     }
 
     #[test]
+    fn ribbon_grows_holds_and_shrinks_in_path_order() {
+        let positions = grid_positions(2);
+        let [a, b, c] = [positions[0], positions[1], positions[2]];
+        let mut highlights = HighlightState::default();
+        highlight_path(&mut highlights, &[0, 1, 2]);
+        let active = &mut highlights.0[0];
+        let step = 1.0 / HIGHLIGHT_CELLS_PER_SECOND;
+        let duration = step * (1.0 + 2.0_f32.sqrt());
+        let mut points = Vec::new();
+        active.elapsed = step * 1.5;
+        assert!(active.trace(&positions, &mut points));
+        assert_eq!(&points[..2], &[a, b]);
+        assert!((points[2].distance(b) - DIE_SPACING * 0.5).abs() < 1e-5);
+
+        active.elapsed = duration + HIGHLIGHT_HOLD_SECONDS * 0.5;
+        assert!(active.trace(&positions, &mut points));
+        assert_eq!(points, [a, b, c]);
+
+        active.elapsed = duration + HIGHLIGHT_HOLD_SECONDS + step * 0.5;
+        assert!(active.trace(&positions, &mut points));
+        assert!(points[0].abs_diff_eq(a.midpoint(b), 1e-5));
+        assert_eq!(&points[1..], &[b, c]);
+
+        active.elapsed = 2.0 * duration + HIGHLIGHT_HOLD_SECONDS + 0.01;
+        assert!(!active.trace(&positions, &mut points));
+        assert!(points.is_empty());
+    }
+
+    #[test]
     fn board_highlight_requests_use_the_existing_word_path_visualization() {
         let mut app = App::new();
         app.add_message::<MatchNotice>()
@@ -637,13 +841,29 @@ mod tests {
             .unwrap();
         app.update();
 
-        assert_eq!(
-            app.world()
-                .resource::<HighlightState>()
-                .0
-                .as_ref()
-                .map(|highlight| highlight.path.as_slice()),
-            Some([0, 1, 5].as_slice())
-        );
+        let mut highlights = app.world_mut().resource_mut::<HighlightState>();
+        highlights.0[0].elapsed = 0.3;
+        let original_color = highlights.0[0].color;
+        app.world_mut()
+            .write_message(BoardHighlightRequest {
+                path: vec![2, 3, 7],
+            })
+            .unwrap();
+        app.update();
+
+        let highlights = &app.world().resource::<HighlightState>().0;
+        assert_eq!(highlights.len(), 2);
+        assert_eq!(highlights[0].path, [0, 1, 5]);
+        assert_eq!(highlights[0].color, original_color);
+        assert_eq!(highlights[0].elapsed, 0.3);
+        assert_eq!(highlights[1].path, [2, 3, 7]);
+        assert_eq!(highlights[1].elapsed, 0.0);
+        for highlight in highlights {
+            assert!(
+                HIGHLIGHT_PALETTE
+                    .iter()
+                    .any(|color| color.with_alpha(HIGHLIGHT_OPACITY) == highlight.color)
+            );
+        }
     }
 }

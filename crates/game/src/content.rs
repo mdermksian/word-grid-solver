@@ -47,6 +47,7 @@ pub(crate) struct ContentCatalog {
     pub dictionary: Handle<DictionaryAsset>,
     pub cube_scene: Handle<WorldAsset>,
     pub table: TableTextures,
+    pub environment: EnvironmentMapLight,
 }
 
 pub struct ContentPlugin;
@@ -75,15 +76,25 @@ fn load_table(asset_server: &AssetServer) -> TableTextures {
     };
 
     TableTextures {
-        color: texture("textures/wood095/color.jpg", true),
-        normal: texture("textures/wood095/normal.jpg", false),
-        roughness: texture("textures/wood095/roughness.jpg", false),
+        color: texture("textures/wood010/color.jpg", true),
+        normal: texture("textures/wood010/normal.jpg", false),
+        roughness: texture("textures/wood010/roughness.jpg", false),
+    }
+}
+
+fn load_environment(asset_server: &AssetServer) -> EnvironmentMapLight {
+    EnvironmentMapLight {
+        diffuse_map: asset_server.load("environments/indoor013/diffuse.ktx2"),
+        specular_map: asset_server.load("environments/indoor013/specular.ktx2"),
+        intensity: 3_500.0,
+        ..default()
     }
 }
 
 fn load_content(mut commands: Commands, asset_server: Res<AssetServer>) {
     commands.insert_resource(ContentCatalog {
         table: load_table(&asset_server),
+        environment: load_environment(&asset_server),
         rules: GameRules::normal(CubeSet::standard_new()).expect("built-in Normal rules are valid"),
         dictionary: asset_server.load("dictionaries/twl06.txt"),
         cube_scene: asset_server.load(GltfAssetLabel::Scene(0).from_asset("models/game_cube.glb")),
@@ -96,8 +107,7 @@ mod tests {
     use bevy::image::{CompressedImageFormats, ImageLoader};
     use std::time::{Duration, Instant};
 
-    #[test]
-    fn table_textures_load_with_expected_color_spaces() {
+    fn image_app() -> App {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -109,23 +119,50 @@ mod tests {
         .init_asset::<Image>()
         .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()));
 
-        let table = load_table(app.world().resource::<AssetServer>());
+        app
+    }
+
+    fn wait_for_image<'a>(app: &'a mut App, handle: &Handle<Image>) -> &'a Image {
         let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.world().resource::<Assets<Image>>().contains(handle) {
+            app.update();
+            assert!(Instant::now() < deadline, "failed to load {handle:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        app.world().resource::<Assets<Image>>().get(handle).unwrap()
+    }
+
+    #[test]
+    fn table_textures_load_with_expected_color_spaces() {
+        let mut app = image_app();
+        let table = load_table(app.world().resource::<AssetServer>());
         for (handle, srgb) in [
             (table.color, true),
             (table.normal, false),
             (table.roughness, false),
         ] {
-            loop {
-                app.update();
-                if let Some(image) = app.world().resource::<Assets<Image>>().get(&handle) {
-                    assert_eq!(image.texture_descriptor.format.is_srgb(), srgb);
-                    assert_eq!(image.width(), 2 * image.height());
-                    break;
-                }
-                assert!(Instant::now() < deadline, "failed to load {handle:?}");
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            let image = wait_for_image(&mut app, &handle);
+            assert_eq!(image.texture_descriptor.format.is_srgb(), srgb);
+            assert_eq!(image.width(), image.height());
+        }
+    }
+
+    #[test]
+    fn room_lighting_loads_as_hdr_cubemaps() {
+        use bevy::render::render_resource::{TextureFormat, TextureViewDimension};
+
+        let mut app = image_app();
+        let room = load_environment(app.world().resource::<AssetServer>());
+        for (handle, levels) in [(room.diffuse_map, 1), (room.specular_map, 9)] {
+            let image = wait_for_image(&mut app, &handle);
+            let desc = &image.texture_descriptor;
+            assert_eq!(desc.format, TextureFormat::Rgba16Float);
+            assert_eq!(desc.size.depth_or_array_layers, 6);
+            assert_eq!(desc.mip_level_count, levels);
+            assert_eq!(
+                image.texture_view_descriptor.as_ref().unwrap().dimension,
+                Some(TextureViewDimension::Cube)
+            );
         }
     }
 

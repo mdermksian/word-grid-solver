@@ -564,6 +564,7 @@ mod tests {
                 dictionary: Handle::default(),
                 cube_scene: Handle::default(),
                 table: default(),
+                environment: default(),
             })
             .configure_sets(
                 Update,

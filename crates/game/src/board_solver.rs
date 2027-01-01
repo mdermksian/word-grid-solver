@@ -11,7 +11,7 @@ use word_grid_game_core::{CubeSet, GameRules};
 use word_grid_solver::{FoundWord, GridSolver, WordGrid};
 
 use crate::content::{ContentCatalog, DictionaryAsset};
-use crate::flow::{MenuNavigationButton, Screen};
+use crate::flow::{MENU_OVERLAY, MenuNavigationButton, Screen};
 use crate::match_plugin::GameSet;
 use crate::solutions::{SolutionWord, spawn_solution_list};
 
@@ -189,11 +189,10 @@ fn panel_node() -> Node {
 }
 
 fn setup_screen(mut commands: Commands) {
-    commands.spawn((Camera2d, DespawnOnExit(Screen::SolveBoard)));
     commands.spawn((
         Node { width: Val::Percent(100.0), height: Val::Percent(100.0), padding: UiRect::all(Val::Px(24.0)),
             flex_direction: FlexDirection::Column, row_gap: Val::Px(24.0), ..default() },
-        BackgroundColor(Color::srgb(0.12, 0.055, 0.025)), DespawnOnExit(Screen::SolveBoard),
+        BackgroundColor(MENU_OVERLAY), DespawnOnExit(Screen::SolveBoard),
     )).with_children(|root| {
         root.spawn(Node { height: Val::Px(80.0), flex_shrink: 0.0, align_items: AlignItems::Center,
             justify_content: JustifyContent::Center, ..default() }).with_children(|header| {
@@ -649,6 +648,7 @@ mod tests {
                 dictionary,
                 cube_scene: Handle::default(),
                 table: default(),
+                environment: default(),
             })
             .init_resource::<ButtonInput<KeyCode>>()
             .add_message::<KeyboardInput>()

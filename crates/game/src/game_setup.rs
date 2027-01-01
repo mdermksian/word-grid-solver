@@ -9,7 +9,7 @@ mod custom;
 use custom::{CustomGameDraft, CustomSetupPlugin};
 
 use crate::content::ContentCatalog;
-use crate::flow::{MenuNavigationButton, Screen};
+use crate::flow::{MENU_OVERLAY, MenuNavigationButton, Screen};
 use crate::match_plugin::{GameSet, PlayerIntent};
 
 const PANEL: Color = Color::srgb(0.18, 0.09, 0.045);
@@ -113,7 +113,6 @@ fn button_node() -> Node {
 
 fn setup_screen(mut commands: Commands, mut selection: ResMut<SelectedPreset>) {
     selection.0 = Preset::Standard;
-    commands.spawn((Camera2d, DespawnOnExit(Screen::GameSetup)));
     commands
         .spawn((
             Node {
@@ -124,7 +123,7 @@ fn setup_screen(mut commands: Commands, mut selection: ResMut<SelectedPreset>) {
                 row_gap: Val::Px(24.0),
                 ..default()
             },
-            BackgroundColor(Color::srgb(0.12, 0.055, 0.025)),
+            BackgroundColor(MENU_OVERLAY),
             DespawnOnExit(Screen::GameSetup),
         ))
         .with_children(|root| {
@@ -467,6 +466,7 @@ mod tests {
                 dictionary: Handle::default(),
                 cube_scene: Handle::default(),
                 table: default(),
+                environment: default(),
             })
             .add_message::<PlayerIntent>()
             .add_message::<MouseWheel>()
